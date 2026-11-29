@@ -23,9 +23,14 @@ RUN pnpm build \
 # ---------- runtime ----------
 FROM node:24-bookworm-slim AS runtime
 # git: clone/fetch of repository connections. tini: PID 1 signal handling and zombie reaping.
-# Security updates are applied at build time, and package managers the runtime never uses (npm, npx, corepack,
-# yarn) are removed so their dependency trees cannot carry vulnerabilities into the image.
-RUN apt-get update \
+# Security updates are applied at build time. APT_REFRESH is part of this command so the layer
+# cache key changes when CI passes a new value: an unchanged `apt-get upgrade` is otherwise
+# replayed from the GitHub Actions cache and keeps Debian CVEs that were fixed later.
+# Package managers the runtime never uses (npm, npx, corepack, yarn) are removed so their
+# dependency trees cannot carry vulnerabilities into the image.
+ARG APT_REFRESH=0
+RUN echo "apt-refresh=${APT_REFRESH}" \
+  && apt-get update \
   && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends git ca-certificates tini \
   && rm -rf /var/lib/apt/lists/* \
