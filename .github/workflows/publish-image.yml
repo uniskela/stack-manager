@@ -142,6 +142,8 @@ jobs:
             org.opencontainers.image.version=${{ steps.tags.outputs.version }}
 
       # Release gate: build locally and scan before anything is pushed.
+      # Pull the current base image and rebuild the runtime stage so `apt-get upgrade` is not
+      # a stale GHA cache hit. APT_REFRESH matches the push step so that step reuses this image.
       - name: Build image for scanning
         if: steps.existing.outputs.published == 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -149,11 +151,14 @@ jobs:
           context: .
           load: true
           push: false
+          pull: true
+          no-cache-filters: runtime
           tags: stack-manager-release:${{ steps.tags.outputs.version }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_VERSION=${{ steps.tags.outputs.version }}
             GIT_SHA=${{ steps.tags.outputs.git_sha }}
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=release
           cache-to: type=gha,mode=max,scope=release
 
@@ -201,6 +206,7 @@ jobs:
           build-args: |
             APP_VERSION=${{ steps.tags.outputs.version }}
             GIT_SHA=${{ steps.tags.outputs.git_sha }}
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=release

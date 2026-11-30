@@ -70,9 +70,14 @@ jobs:
           context: .
           load: true
           push: false
+          # The base tag is floating. Pull it, and do not reuse the runtime stage from the
+          # GHA cache: that stage's `apt-get upgrade` layer otherwise stays frozen.
+          pull: true
+          no-cache-filters: runtime
           tags: stack-manager-security:${{ github.sha }}
           build-args: |
             GIT_SHA=${{ github.sha }}
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=security
           cache-to: type=gha,mode=max,scope=security
 
