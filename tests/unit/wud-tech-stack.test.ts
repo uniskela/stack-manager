@@ -89,6 +89,72 @@ describe('WUD TechStack edits', () => {
     });
   });
 
+  it('updates replica Compose services and dependent images against prefixed inventory names', () => {
+    const path = '100-casaos/n8n/docker-compose.yml';
+    const markdown = [
+      '100-casaos',
+      '- n8n: n8nio/n8n:3.4.0',
+      '- n8n gotenberg: gotenberg/gotenberg:8',
+      '- n8n sandbox-api: ghcr.io/n8n-io/n8n-sandbox-service-api:1.15.0',
+      '- n8n sandbox-runner: ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0',
+      '- n8n sandbox image: ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.15.0',
+    ].join('\n');
+    const json =
+      '{"stacks":[{"stack":"100-casaos","services":[' +
+      '{"name":"n8n","image":"n8nio/n8n:3.4.0"},' +
+      '{"name":"n8n gotenberg","image":"gotenberg/gotenberg:8"},' +
+      '{"name":"n8n sandbox-api","image":"ghcr.io/n8n-io/n8n-sandbox-service-api:1.15.0"},' +
+      '{"name":"n8n sandbox-runner","image":"ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0"},' +
+      '{"name":"n8n sandbox image","image":"ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.15.0"}]}]}';
+    const result = editWudTechStack({ markdown, json }, [
+      {
+        path,
+        service: 'n8n',
+        before: 'docker.io/n8nio/n8n:3.4.0',
+        after: 'docker.io/n8nio/n8n:3.4.1',
+      },
+      {
+        path,
+        service: 'gotenberg',
+        before: 'docker.io/gotenberg/gotenberg:8',
+        after: 'docker.io/gotenberg/gotenberg:8.40.0',
+      },
+      {
+        path,
+        service: 'sandbox-api',
+        before: 'ghcr.io/n8n-io/n8n-sandbox-service-api:1.15.0',
+        after: 'ghcr.io/n8n-io/n8n-sandbox-service-api:1.17.0',
+      },
+      {
+        path,
+        service: 'sandbox-runner-1',
+        before: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0',
+        after: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.17.0',
+      },
+      {
+        path,
+        service: 'sandbox-runner-1',
+        before: 'ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.15.0',
+        after: 'ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.17.0',
+      },
+    ]);
+    expect(result.json).toContain('"image":"n8nio/n8n:3.4.1"');
+    expect(result.json).toContain('"image":"gotenberg/gotenberg:8.40.0"');
+    expect(result.json).toContain('"image":"ghcr.io/n8n-io/n8n-sandbox-service-api:1.17.0"');
+    expect(result.json).toContain('"image":"ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.17.0"');
+    expect(result.json).toContain('"image":"ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.17.0"');
+    expect(result.markdown).toContain('- n8n: n8nio/n8n:3.4.1');
+    expect(result.markdown).toContain('- n8n gotenberg: gotenberg/gotenberg:8.40.0');
+    expect(result.markdown).toContain('- n8n sandbox-api: ghcr.io/n8n-io/n8n-sandbox-service-api:1.17.0');
+    expect(result.markdown).toContain(
+      '- n8n sandbox-runner: ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.17.0',
+    );
+    expect(result.markdown).toContain(
+      '- n8n sandbox image: ghcr.io/n8n-io/n8n-sandbox-service-sandbox:1.17.0',
+    );
+    expect(result.reviewNotes).toBeUndefined();
+  });
+
   it.each([
     ['`bellamy/wallos:4.9`', '`bellamy/wallos:5.11.3`'],
     ['wallos `4.9`', 'wallos `5.11.3`'],
@@ -176,7 +242,12 @@ describe('WUD TechStack edits', () => {
     ],
     [
       'a duplicate JSON service with a conflicting pin',
-      { ...files, json: files.json.replace('"name": "beszel-agent"', '"name": "beszel"') },
+      {
+        ...files,
+        json: files.json
+          .replace('"name": "beszel-agent"', '"name": "beszel"')
+          .replace('henrygd/beszel-agent:0.20.0', 'henrygd/beszel:0.21.1'),
+      },
     ],
     ['a duplicate JSON stack', { ...files, json: files.json.replace('"oracle-vps"', '"flowvps"') }],
     [

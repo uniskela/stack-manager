@@ -162,6 +162,56 @@ describe('WUD image update matching', () => {
     ).toBe(status);
   });
 
+  it('ignores LinuxServer tags that WUD ranks above a more specific installed pin', () => {
+    const image = {
+      name: 'prowlarr',
+      image: 'docker.io/linuxserver/prowlarr:3.1.0.5799-ls170',
+      excluded: false,
+      editable: true,
+    };
+    const result = matchImageUpdates(
+      [image],
+      binding,
+      [
+        {
+          ...observation,
+          service: 'prowlarr',
+          repository: 'index.docker.io/linuxserver/prowlarr',
+          installedTag: '3.1.0.5799-ls170',
+          candidateTag: '3.1.0',
+        },
+      ],
+      now,
+      false,
+    );
+    expect(result[0]).toMatchObject({ status: 'current', candidateTag: null });
+  });
+
+  it('keeps a genuine LinuxServer newer tag available', () => {
+    const image = {
+      name: 'prowlarr',
+      image: 'docker.io/linuxserver/prowlarr:3.1.0.5799-ls170',
+      excluded: false,
+      editable: true,
+    };
+    const result = matchImageUpdates(
+      [image],
+      binding,
+      [
+        {
+          ...observation,
+          service: 'prowlarr',
+          repository: 'index.docker.io/linuxserver/prowlarr',
+          installedTag: '3.1.0.5799-ls170',
+          candidateTag: '3.1.0.5800-ls171',
+        },
+      ],
+      now,
+      false,
+    );
+    expect(result[0]).toMatchObject({ status: 'available', candidateTag: '3.1.0.5800-ls171' });
+  });
+
   it('does not choose between conflicting reports from replicas', () => {
     expect(
       matchImageUpdates(

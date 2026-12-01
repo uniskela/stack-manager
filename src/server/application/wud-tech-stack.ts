@@ -22,6 +22,23 @@ function requireOne<T>(matches: readonly T[], file: string): T {
   return match;
 }
 
+/** Compose service labels as they appear in TechStack docs, including replica bases. */
+function inventoryServiceNames(service: string, composeDir: string | undefined): string[] {
+  const names = [service];
+  const replica = /^(.*)-\d+$/.exec(service)?.[1];
+  if (replica) names.push(replica);
+  if (composeDir) names.push(...names.map((name) => `${composeDir} ${name}`));
+  return names;
+}
+
+function inventoryNameMatches(
+  label: string | undefined,
+  service: string,
+  composeDir: string | undefined,
+): boolean {
+  return label !== undefined && inventoryServiceNames(service, composeDir).includes(label);
+}
+
 function applyEdits(source: string, edits: Edit[], file: string): string {
   let end = source.length;
   let result = '';
@@ -64,7 +81,7 @@ function markdownEdit(
   if (list?.type !== 'list' || list.ordered) {
     return 'The stack section needs a service list.';
   }
-  const entries: Array<{ start: number; text: string }> = [];
+  const entries: Array<{ start: number; text: string; named: boolean }> = [];
   for (const item of list.children) {
     const offset = item.position?.start.offset;
     if (offset === undefined) continue;
@@ -74,45 +91,72 @@ function markdownEdit(
     const start = row?.indices?.[2]?.[0];
     if (text === undefined || start === undefined) continue;
     const label = row?.[1]?.trimEnd();
-    if (label === service || (composeDir && label === `${composeDir} ${service}`)) {
-      entries.push({ text, start: offset + start });
+    if (inventoryNameMatches(label, service, composeDir)) {
+      entries.push({ text, start: offset + start, named: true });
     } else if (composeDir && label === composeDir) {
       // Older versions also list several service/version pairs in one bullet.
       for (const member of text.matchAll(/(?:^|,)[ \t]*([^,]+)/dg)) {
         const value = member[1];
         const memberStart = member.indices?.[1]?.[0];
-        if (value?.split(/[ \t]/, 1)[0] === service && memberStart !== undefined) {
-          entries.push({ text: value, start: offset + start + memberStart });
+        const memberService = value?.split(/[ \t]/, 1)[0];
+        if (
+          memberService &&
+          inventoryNameMatches(memberService, service, undefined) &&
+          memberStart !== undefined
+        ) {
+          entries.push({ text: value!, start: offset + start + memberStart, named: true });
         }
       }
+    } else if (/-\d+$/.test(service)) {
+      entries.push({ text, start: offset + start, named: false });
     }
   }
 
-  if (entries.length !== 1) return 'Expected one matching service entry.';
-  const { text, start } = entries[0]!;
-  const ref = /^(?:`([^`]+)`|([^\s`,;)]+))(?=$|[ \t,;)])/.exec(text);
-  const image = ref?.[1] ?? ref?.[2];
-  const documented = image ? taggedImage(image) : null;
-  if (image && documented?.repository === oldPin.repository) {
+  const repositoryEdit = (text: string, start: number): Edit | null => {
+    const ref = /^(?:`([^`]+)`|([^\s`,;)]+))(?=$|[ \t,;)])/.exec(text);
+    const image = ref?.[1] ?? ref?.[2];
+    const documented = image ? taggedImage(image) : null;
+    if (!image || documented?.repository !== oldPin.repository) return null;
     const end = start + (ref?.[1] ? 1 : 0) + image.length;
     return { start: end - documented.tag.length, end, value: newTag };
+  };
+  const named = entries.filter((entry) => entry.named);
+  if (named.length > 1) return 'Expected one matching service entry.';
+  if (named.length === 1) {
+    const { text, start } = named[0]!;
+    const matched = repositoryEdit(text, start);
+    if (matched) return matched;
+    const ref = /^(?:`([^`]+)`|([^\s`,;)]+))(?=$|[ \t,;)])/.exec(text);
+    const image = ref?.[1] ?? ref?.[2];
+    // The JSON service entry independently identifies the image behind a shorthand version.
+    if (
+      image &&
+      (ref?.[1] || text.trimEnd() === image) &&
+      /^v?\d+(?:\.\d+)+[\w.-]*$/.test(image) &&
+      isImageTag(image)
+    ) {
+      const offset = start + (ref?.[1] ? 1 : 0);
+      return { start: offset, end: offset + image.length, value: newTag };
+    }
+    const abbreviated = /^(\S+)[ \t]+`([^`]+)`(?=$|[ \t,;)])/d.exec(text);
+    const range = abbreviated?.indices?.[2];
+    if (range && inventoryNameMatches(abbreviated?.[1], service, undefined) && isImageTag(abbreviated[2]!)) {
+      return { start: start + range[0], end: start + range[1], value: newTag };
+    }
   }
-  // The JSON service entry independently identifies the image behind a shorthand version.
-  if (
-    image &&
-    (ref?.[1] || text.trimEnd() === image) &&
-    /^v?\d+(?:\.\d+)+[\w.-]*$/.test(image) &&
-    isImageTag(image)
-  ) {
-    const offset = start + (ref?.[1] ? 1 : 0);
-    return { start: offset, end: offset + image.length, value: newTag };
+
+  // Replica/dependent Compose services may document a different inventory alias.
+  if (/-\d+$/.test(service)) {
+    const byImage = entries.flatMap(({ text, start }) => {
+      const edit = repositoryEdit(text, start);
+      return edit ? [edit] : [];
+    });
+    if (byImage.length === 1) return byImage[0]!;
+    if (byImage.length > 1) return 'Expected one matching service entry.';
   }
-  const abbreviated = /^(\S+)[ \t]+`([^`]+)`(?=$|[ \t,;)])/d.exec(text);
-  const range = abbreviated?.indices?.[2];
-  if (range && abbreviated?.[1] === service && isImageTag(abbreviated[2]!)) {
-    return { start: start + range[0], end: start + range[1], value: newTag };
-  }
-  return 'Its version could not be updated automatically.';
+  return named.length === 1
+    ? 'Its version could not be updated automatically.'
+    : 'Expected one matching service entry.';
 }
 
 function parseInventory(source: string) {
@@ -145,20 +189,34 @@ function jsonEdit(
   );
   const services = stackNode.get('services', true);
   if (!isSeq(services)) throw new ValidationError(`${file} stack must contain a service list.`);
+  const serviceNodes = services.items.filter(isMap);
+  const named = serviceNodes.filter((node) => {
+    const name = node.get('name');
+    return typeof name === 'string' && inventoryNameMatches(name, service, composeDir);
+  });
+  const withMatchingImage = (nodes: typeof serviceNodes) =>
+    nodes.filter((node) => {
+      const image = node.get('image', true);
+      return (
+        isScalar(image) &&
+        typeof image.value === 'string' &&
+        taggedImage(image.value)?.repository === oldPin.repository
+      );
+    });
+  // Prefer a name match with the Compose image. When the name points at a different
+  // documented image (replica dependents) or only a replica suffix remains, fall
+  // back to the unique same-repository inventory row.
+  const namedWithImage = withMatchingImage(named);
   const serviceNode = requireOne(
-    services.items.filter(isMap).filter((node) => {
-      const name = node.get('name');
-      return name === service || (composeDir && name === `${composeDir} ${service}`);
-    }),
+    namedWithImage.length
+      ? namedWithImage
+      : named.length || /-\d+$/.test(service)
+        ? withMatchingImage(serviceNodes)
+        : [],
     file,
   );
   const image = serviceNode.get('image', true);
-  if (
-    !isScalar(image) ||
-    typeof image.value !== 'string' ||
-    !image.range ||
-    taggedImage(image.value)?.repository !== oldPin.repository
-  ) {
+  if (!isScalar(image) || typeof image.value !== 'string' || !image.range) {
     throw new ValidationError(
       `${file} must identify the same tagged image as Compose for ${service}. Check the inventory entry and preview again.`,
     );
