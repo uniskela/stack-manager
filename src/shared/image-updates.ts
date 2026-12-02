@@ -95,6 +95,41 @@ export function isImageDigest(digest: string): boolean {
   return DIGEST.test(digest);
 }
 
+/** Numeric dotted tags, optionally with a LinuxServer `-lsN` build suffix. */
+function numericTagParts(tag: string): { parts: number[]; ls: number | null } | null {
+  const match = /^v?(\d+(?:\.\d+)*)(?:-ls(\d+))?$/i.exec(tag);
+  if (!match?.[1]) return null;
+  const parts = match[1].split('.').map(Number);
+  if (parts.length === 0 || !parts.every(Number.isSafeInteger)) return null;
+  const ls = match[2] === undefined ? null : Number(match[2]);
+  if (ls !== null && !Number.isSafeInteger(ls)) return null;
+  return { parts, ls };
+}
+
+/**
+ * Compare parseable image tags. Returns null when either side is not a dotted
+ * numeric tag (with an optional LinuxServer `-lsN` suffix). Longer equal-prefix
+ * versions sort higher so `3.1.0.5799-ls170` stays above a truncated `3.1.0`.
+ * Equal numerics then compare `-lsN` build numbers (missing `-ls` sorts lowest).
+ */
+export function compareImageTags(left: string, right: string): number | null {
+  const a = numericTagParts(left);
+  const b = numericTagParts(right);
+  if (!a || !b) return null;
+  const length = Math.max(a.parts.length, b.parts.length);
+  for (let index = 0; index < length; index++) {
+    const diff = (a.parts[index] ?? 0) - (b.parts[index] ?? 0);
+    if (diff) return diff;
+  }
+  return (a.ls ?? -1) - (b.ls ?? -1);
+}
+
+/** True when candidate is newer, false when not, null when tags cannot be compared. */
+export function isNewerImageTag(candidate: string, installed: string): boolean | null {
+  const order = compareImageTags(candidate, installed);
+  return order === null ? null : order > 0;
+}
+
 export function imageReference(value: string) {
   const [raw, digest, extra] = value.split('@');
   if (!raw || extra !== undefined || (digest !== undefined && !isImageDigest(digest))) return null;
@@ -210,6 +245,11 @@ function statusForMatches(ref: ImageReference, matches: WudObservation[], now: D
   if (!first.available) return { ...result('current'), ...scanTime };
   if (first.digestOnly) return result('digest');
   if (!first.candidateTag || first.candidateTag === ref.tag) return result('error');
+  // WUD may treat LinuxServer `-lsN` pins as prereleases and suggest a truncated
+  // tag such as `3.1.0` over `3.1.0.5799-ls170`. Drop those false positives.
+  if (ref.tag && isNewerImageTag(first.candidateTag, ref.tag) === false) {
+    return { ...result('current'), ...scanTime };
+  }
   if (ref.digest || !ref.explicitTag) return result('unsupported', first.candidateTag);
   const changelogUrl = first.changelogUrl;
   return {

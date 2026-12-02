@@ -162,6 +162,53 @@ describe('WUD image update matching', () => {
     ).toBe(status);
   });
 
+  it.each([
+    [
+      'ignores a truncated tag ranked above a more specific pin',
+      'prowlarr',
+      '3.1.0.5799-ls170',
+      '3.1.0',
+      { status: 'current', candidateTag: null },
+    ],
+    [
+      'keeps a genuine newer LinuxServer tag available',
+      'prowlarr',
+      '3.1.0.5799-ls170',
+      '3.1.0.5800-ls171',
+      { status: 'available', candidateTag: '3.1.0.5800-ls171' },
+    ],
+    [
+      'keeps an ls-only LinuxServer rebuild available',
+      'jackett',
+      '0.24.3009-ls26',
+      '0.24.3009-ls27',
+      { status: 'available', candidateTag: '0.24.3009-ls27' },
+    ],
+  ] as const)('%s', (_label, service, installedTag, candidateTag, expected) => {
+    const image = {
+      name: service,
+      image: `docker.io/linuxserver/${service}:${installedTag}`,
+      excluded: false,
+      editable: true,
+    };
+    const result = matchImageUpdates(
+      [image],
+      binding,
+      [
+        {
+          ...observation,
+          service,
+          repository: `index.docker.io/linuxserver/${service}`,
+          installedTag,
+          candidateTag,
+        },
+      ],
+      now,
+      false,
+    );
+    expect(result[0]).toMatchObject(expected);
+  });
+
   it('does not choose between conflicting reports from replicas', () => {
     expect(
       matchImageUpdates(

@@ -32,6 +32,25 @@ const files = {
 }`,
 };
 
+const n8nRunner = 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind';
+
+/** A 100-casaos n8n stack documented with the same rows in both TechStack files. */
+function n8nDocs(rows: ReadonlyArray<readonly [name: string, image: string]>) {
+  return {
+    markdown: ['100-casaos', ...rows.map(([name, image]) => `- ${name}: ${image}`)].join('\n'),
+    json: `{"stacks":[{"stack":"100-casaos","services":[${rows.map(([name, image]) => JSON.stringify({ name, image })).join(',')}]}]}`,
+  };
+}
+
+function n8nUpdate(service: string, image: string, before: string, after: string) {
+  return {
+    path: '100-casaos/n8n/docker-compose.yml',
+    service,
+    before: `${image}:${before}`,
+    after: `${image}:${after}`,
+  };
+}
+
 describe('WUD TechStack edits', () => {
   it('updates the FlowVPS Beszel pin in both documents and preserves unrelated bytes', () => {
     expect(editWudTechStack(files, [beszel])).toEqual({
@@ -87,6 +106,36 @@ describe('WUD TechStack edits', () => {
         .replace('gluetun:v3.41.3', 'gluetun:v3.41.4')
         .replace('jackett:0.24.3009', 'jackett:0.24.3010'),
     });
+  });
+
+  it('updates replica Compose services and dependent images against prefixed inventory names', () => {
+    const sandbox = 'ghcr.io/n8n-io/n8n-sandbox-service-sandbox';
+    const sandboxApi = 'ghcr.io/n8n-io/n8n-sandbox-service-api';
+    const result = editWudTechStack(
+      n8nDocs([
+        ['n8n', 'n8nio/n8n:3.4.0'],
+        ['n8n gotenberg', 'gotenberg/gotenberg:8'],
+        ['n8n sandbox-api', `${sandboxApi}:1.15.0`],
+        ['n8n sandbox-runner', `${n8nRunner}:1.15.0`],
+        ['n8n sandbox image', `${sandbox}:1.15.0`],
+      ]),
+      [
+        n8nUpdate('n8n', 'docker.io/n8nio/n8n', '3.4.0', '3.4.1'),
+        n8nUpdate('gotenberg', 'docker.io/gotenberg/gotenberg', '8', '8.40.0'),
+        n8nUpdate('sandbox-api', sandboxApi, '1.15.0', '1.17.0'),
+        n8nUpdate('sandbox-runner-1', n8nRunner, '1.15.0', '1.17.0'),
+        n8nUpdate('sandbox-runner-1', sandbox, '1.15.0', '1.17.0'),
+      ],
+    );
+    expect(result).toEqual(
+      n8nDocs([
+        ['n8n', 'n8nio/n8n:3.4.1'],
+        ['n8n gotenberg', 'gotenberg/gotenberg:8.40.0'],
+        ['n8n sandbox-api', `${sandboxApi}:1.17.0`],
+        ['n8n sandbox-runner', `${n8nRunner}:1.17.0`],
+        ['n8n sandbox image', `${sandbox}:1.17.0`],
+      ]),
+    );
   });
 
   it.each([
@@ -176,28 +225,101 @@ describe('WUD TechStack edits', () => {
     ],
     [
       'a duplicate JSON service with a conflicting pin',
-      { ...files, json: files.json.replace('"name": "beszel-agent"', '"name": "beszel"') },
+      {
+        ...files,
+        json: files.json
+          .replace('"name": "beszel-agent"', '"name": "beszel"')
+          .replace('henrygd/beszel-agent:0.20.0', 'henrygd/beszel:0.21.1'),
+      },
     ],
     ['a duplicate JSON stack', { ...files, json: files.json.replace('"oracle-vps"', '"flowvps"') }],
+  ])('flags %s for manual review and preserves both documents', (_, changedFiles) => {
+    expect(editWudTechStack(changedFiles, [beszel])).toEqual({
+      ...changedFiles,
+      reviewNotes: [expect.stringContaining('Check the beszel entry in docs/TechStack.json')],
+    });
+  });
+
+  it('keeps the rest of the batch when one inventory entry cannot be matched', () => {
+    const changedFiles = { ...files, json: files.json.replace('"name": "beszel"', '"name": "other"') };
+    const agent = {
+      ...beszel,
+      service: 'beszel-agent',
+      before: 'henrygd/beszel-agent:0.20.0',
+      after: 'henrygd/beszel-agent:0.20.1',
+    };
+    expect(editWudTechStack(changedFiles, [beszel, agent])).toEqual({
+      markdown: changedFiles.markdown.replace(agent.before, agent.after),
+      json: changedFiles.json.replace(agent.before, agent.after),
+      reviewNotes: [expect.stringContaining('Check the beszel entry in docs/TechStack.json')],
+    });
+  });
+
+  it.each([
     [
       'a duplicate JSON image key',
       { ...files, json: files.json.replace('"image" :', '"image": "other:1.0", "image" :') },
     ],
     ['invalid JSON', { ...files, json: files.json.slice(0, -1) }],
   ])('refuses %s', (_, changedFiles) => {
-    expect(() => editWudTechStack(changedFiles, [beszel])).toThrow();
+    expect(() => editWudTechStack(changedFiles, [beszel])).toThrow(/must be a JSON inventory/);
   });
 
   it('refuses a version update that also changes repository', () => {
     expect(() => editWudTechStack(files, [{ ...beszel, after: 'ghcr.io/henrygd/beszel:0.21.2' }])).toThrow();
   });
 
-  it('refuses multiple edits of a single documented pin', () => {
-    expect(() =>
-      editWudTechStack(files, [
-        beszel,
-        { ...beszel, path: 'flowvps/other/docker-compose.yml', after: 'docker.io/henrygd/beszel:0.21.3' },
+  it('keeps unrelated updates when multiple edits conflict on one documented pin', () => {
+    const result = editWudTechStack(files, [
+      beszel,
+      { ...beszel, path: 'flowvps/other/docker-compose.yml', after: 'docker.io/henrygd/beszel:0.21.3' },
+      {
+        path: 'flowvps/beszel/docker-compose.yml',
+        service: 'beszel-agent',
+        before: 'henrygd/beszel-agent:0.20.0',
+        after: 'henrygd/beszel-agent:0.20.1',
+      },
+    ]);
+    expect(result.json).toContain('"image" : "henrygd/beszel:0.21.0"');
+    expect(result.json).toContain('henrygd/beszel-agent:0.20.1');
+    expect(result.reviewNotes).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Check the beszel entry in docs/TechStack.json'),
+        expect.stringContaining('Conflicting image updates target the same inventory entry'),
       ]),
-    ).toThrow();
+    );
+  });
+
+  it('keeps unrelated updates when replica services conflict on one inventory row', () => {
+    const docs = n8nDocs([
+      ['n8n', 'n8nio/n8n:3.4.0'],
+      ['n8n sandbox-runner', `${n8nRunner}:1.15.0`],
+    ]);
+    const result = editWudTechStack(docs, [
+      n8nUpdate('n8n', 'docker.io/n8nio/n8n', '3.4.0', '3.4.1'),
+      n8nUpdate('sandbox-runner-1', n8nRunner, '1.15.0', '1.17.0'),
+      n8nUpdate('sandbox-runner-2', n8nRunner, '1.14.0', '1.16.0'),
+    ]);
+    expect(result.json).toBe(docs.json.replace('n8n:3.4.0', 'n8n:3.4.1'));
+    expect(result.markdown).toBe(docs.markdown.replace('n8n:3.4.0', 'n8n:3.4.1'));
+    expect(result.reviewNotes).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('sandbox-runner-1'),
+        expect.stringContaining('sandbox-runner-2'),
+        expect.stringContaining('Conflicting image updates target the same inventory entry'),
+      ]),
+    );
+  });
+
+  it('flags a non-replica name match whose inventory image drifted', () => {
+    const docs = n8nDocs([
+      ['n8n', 'n8nio/n8n:3.4.0'],
+      ['other', 'ghcr.io/example/n8n:3.4.0'],
+    ]);
+    const result = editWudTechStack(docs, [n8nUpdate('n8n', 'ghcr.io/example/n8n', '3.4.0', '3.4.1')]);
+    expect(result).toEqual({
+      ...docs,
+      reviewNotes: [expect.stringMatching(/TechStack\.json.*same tagged image as Compose/)],
+    });
   });
 });
