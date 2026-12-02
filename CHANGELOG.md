@@ -10,6 +10,13 @@ check for null before processing HTTP codes and distinguish local rejection from
 Accepted results retain numeric HTTP statuses. No released deployment provider is affected because
 #54 is the first implementation; this note documents compatibility for integrations based on the plan.
 
+## [0.10.1](https://github.com/uniskela/stack-manager/compare/v0.10.0...v0.10.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* ignore truncated LinuxServer WUD tags and match TechStack replicas ([#97](https://github.com/uniskela/stack-manager/issues/97)) ([e0e9756](https://github.com/uniskela/stack-manager/commit/e0e9756fd4d7acfdf5e8b321d712bc5963ed37d5))
+
 ## [0.10.0](https://github.com/uniskela/stack-manager/compare/v0.9.0...v0.10.0) (2026-11-26)
 
 
