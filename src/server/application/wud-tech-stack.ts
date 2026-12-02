@@ -15,12 +15,8 @@ function taggedImage(image: string): Pin | null {
   return ref?.explicitTag && !ref.digest && ref.tag ? { repository: ref.repository, tag: ref.tag } : null;
 }
 
-function requireOne<T>(matches: readonly T[], file: string): T {
-  const match = matches[0];
-  if (matches.length !== 1 || match === undefined) {
-    throw new ValidationError(`${file} must contain exactly one matching stack and service entry.`);
-  }
-  return match;
+function only<T>(matches: readonly T[]): T | undefined {
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Compose service labels as they appear in TechStack docs, including replica bases. */
@@ -59,11 +55,9 @@ function resolveTrackedEdits(edits: readonly TrackedEdit[]): { edits: Edit[]; co
     const edit = group[0]!;
     resolved.push({ start: edit.start, end: edit.end, value: edit.value });
   }
-  if (conflicts.length) {
-    // Keep deterministic notes when several replicas collide on one inventory pin.
-    conflicts.sort();
-  }
-  return { edits: resolved, conflicts: [...new Set(conflicts)] };
+  // Keep deterministic notes when several replicas collide on one inventory pin.
+  const services = [...new Set(conflicts)].sort((left, right) => left.localeCompare(right));
+  return { edits: resolved, conflicts: services };
 }
 
 function applyEdits(source: string, edits: Edit[], file: string): string {
@@ -200,6 +194,7 @@ function parseInventory(source: string) {
   throw new ValidationError('docs/TechStack.json must be a JSON inventory with unique keys.');
 }
 
+/** Locates the inventory tag for one update, or explains why it needs manual review. */
 function jsonEdit(
   source: string,
   stacks: ReturnType<typeof parseInventory>,
@@ -208,14 +203,11 @@ function jsonEdit(
   composeDir: string | undefined,
   oldPin: Pin,
   newTag: string,
-): Edit {
-  const file = 'docs/TechStack.json';
-  const stackNode = requireOne(
-    stacks.filter(isMap).filter((node) => node.get('stack') === stack),
-    file,
-  );
+): Edit | string {
+  const stackNode = only(stacks.filter(isMap).filter((node) => node.get('stack') === stack));
+  if (!stackNode) return 'Expected one matching stack entry.';
   const services = stackNode.get('services', true);
-  if (!isSeq(services)) throw new ValidationError(`${file} stack must contain a service list.`);
+  if (!isSeq(services)) return 'The stack entry needs a service list.';
   const serviceNodes = services.items.filter(isMap);
   const named = serviceNodes.filter((node) => {
     const name = node.get('name');
@@ -235,12 +227,13 @@ function jsonEdit(
   const namedWithImage = withMatchingImage(named);
   let serviceNode;
   if (namedWithImage.length) {
-    serviceNode = requireOne(namedWithImage, file);
+    serviceNode = only(namedWithImage);
   } else if (/-\d+$/.test(service)) {
-    serviceNode = requireOne(withMatchingImage(serviceNodes), file);
+    serviceNode = only(withMatchingImage(serviceNodes));
   } else {
-    serviceNode = requireOne(named, file);
+    serviceNode = only(named);
   }
+  if (!serviceNode) return 'Expected one matching service entry.';
   const image = serviceNode.get('image', true);
   if (
     !isScalar(image) ||
@@ -248,14 +241,12 @@ function jsonEdit(
     !image.range ||
     taggedImage(image.value)?.repository !== oldPin.repository
   ) {
-    throw new ValidationError(
-      `${file} must identify the same tagged image as Compose for ${service}. Check the inventory entry and preview again.`,
-    );
+    return 'It must identify the same tagged image as Compose.';
   }
   const [start, end] = image.range;
   // Locate the tag in the original scalar, including any JSON escapes in the separator or tag.
   const rawTag = /(?::|\\u003a)((?:[\w.-]|\\u00[\da-f]{2})+)"$/i.exec(source.slice(start, end))?.[1];
-  if (!rawTag) throw new ValidationError(`${file} service image must contain a literal tag.`);
+  if (!rawTag) return 'Its image must contain a literal tag.';
   const tagEnd = end - 1;
   return { start: tagEnd - rawTag.length, end: tagEnd, value: newTag };
 }
@@ -289,16 +280,20 @@ export function editWudTechStack(
       throw new ValidationError('TechStack update requires two explicit tags for the same image repository.');
     }
     const composeDir = parts.at(-2);
+    // An unmatched inventory entry is flagged for review without aborting the rest of the batch.
+    // Its Markdown row stays untouched too, so the two documents never disagree about the pin.
+    const inventoryEdit = jsonEdit(json, stacks, stack, service, composeDir, oldPin, newPin.tag);
+    if (typeof inventoryEdit === 'string') {
+      reviewNotes.push(`Check the ${service} entry in docs/TechStack.json before merging. ${inventoryEdit}`);
+      continue;
+    }
+    jsonEdits.push({ ...inventoryEdit, service });
     const edit = markdownEdit(markdown, body, stack, service, composeDir, oldPin, newPin.tag);
     if (typeof edit === 'string') {
       reviewNotes.push(`Check the ${service} entry in docs/TechStack.md before merging. ${edit}`);
     } else {
       markdownEdits.push({ ...edit, service });
     }
-    jsonEdits.push({
-      ...jsonEdit(json, stacks, stack, service, composeDir, oldPin, newPin.tag),
-      service,
-    });
   }
 
   const markdownPlan = resolveTrackedEdits(markdownEdits);
