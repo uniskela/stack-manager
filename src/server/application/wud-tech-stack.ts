@@ -7,6 +7,7 @@ import { normalizeRepoPath } from '@/shared/source/paths';
 type Files = { markdown: string; json: string };
 type Update = { path: string; service: string; before: string; after: string };
 type Edit = { start: number; end: number; value: string };
+type TrackedEdit = Edit & { service: string };
 type Pin = { repository: string; tag: string };
 
 function taggedImage(image: string): Pin | null {
@@ -39,15 +40,39 @@ function inventoryNameMatches(
   return label !== undefined && inventoryServiceNames(service, composeDir).includes(label);
 }
 
+function resolveTrackedEdits(edits: readonly TrackedEdit[]): { edits: Edit[]; conflicts: string[] } {
+  const byRange = new Map<string, TrackedEdit[]>();
+  for (const edit of edits) {
+    const key = `${edit.start}:${edit.end}`;
+    const group = byRange.get(key) ?? [];
+    group.push(edit);
+    byRange.set(key, group);
+  }
+  const resolved: Edit[] = [];
+  const conflicts: string[] = [];
+  for (const group of byRange.values()) {
+    const values = new Set(group.map((edit) => edit.value));
+    if (values.size > 1) {
+      conflicts.push(...group.map((edit) => edit.service));
+      continue;
+    }
+    const edit = group[0]!;
+    resolved.push({ start: edit.start, end: edit.end, value: edit.value });
+  }
+  if (conflicts.length) {
+    // Keep deterministic notes when several replicas collide on one inventory pin.
+    conflicts.sort();
+  }
+  return { edits: resolved, conflicts: [...new Set(conflicts)] };
+}
+
 function applyEdits(source: string, edits: Edit[], file: string): string {
   let end = source.length;
   let result = '';
   let previous: Edit | undefined;
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
-    if (previous?.start === edit.start && previous.end === edit.end) {
-      if (previous.value === edit.value) continue;
-      throw new ValidationError(`${file} has conflicting image updates for the same inventory entry.`);
-    }
+    if (previous?.start === edit.start && previous.end === edit.end && previous.value === edit.value)
+      continue;
     previous = edit;
     if (edit.end > end) throw new ValidationError(`${file} has overlapping image updates.`);
     result = edit.value + source.slice(edit.end, end) + result;
@@ -208,11 +233,14 @@ function jsonEdit(
   // Prefer a name match with the Compose image. Only replica services may fall
   // back to a unique same-repository inventory row (dependent / alias pins).
   const namedWithImage = withMatchingImage(named);
-  const serviceNode = namedWithImage.length
-    ? requireOne(namedWithImage, file)
-    : /-\d+$/.test(service)
-      ? requireOne(withMatchingImage(serviceNodes), file)
-      : requireOne(named, file);
+  let serviceNode;
+  if (namedWithImage.length) {
+    serviceNode = requireOne(namedWithImage, file);
+  } else if (/-\d+$/.test(service)) {
+    serviceNode = requireOne(withMatchingImage(serviceNodes), file);
+  } else {
+    serviceNode = requireOne(named, file);
+  }
   const image = serviceNode.get('image', true);
   if (
     !isScalar(image) ||
@@ -241,8 +269,8 @@ export function editWudTechStack(
   const body = fromMarkdown(markdown).children;
   const stacks = parseInventory(json);
   const reviewNotes: string[] = [];
-  const markdownEdits: Edit[] = [];
-  const jsonEdits: Edit[] = [];
+  const markdownEdits: TrackedEdit[] = [];
+  const jsonEdits: TrackedEdit[] = [];
 
   for (const { path, service, before, after } of updates) {
     let normalizedPath: string;
@@ -265,14 +293,30 @@ export function editWudTechStack(
     if (typeof edit === 'string') {
       reviewNotes.push(`Check the ${service} entry in docs/TechStack.md before merging. ${edit}`);
     } else {
-      markdownEdits.push(edit);
+      markdownEdits.push({ ...edit, service });
     }
-    jsonEdits.push(jsonEdit(json, stacks, stack, service, composeDir, oldPin, newPin.tag));
+    jsonEdits.push({
+      ...jsonEdit(json, stacks, stack, service, composeDir, oldPin, newPin.tag),
+      service,
+    });
+  }
+
+  const markdownPlan = resolveTrackedEdits(markdownEdits);
+  const jsonPlan = resolveTrackedEdits(jsonEdits);
+  for (const service of markdownPlan.conflicts) {
+    reviewNotes.push(
+      `Check the ${service} entry in docs/TechStack.md before merging. Conflicting image updates target the same inventory entry.`,
+    );
+  }
+  for (const service of jsonPlan.conflicts) {
+    reviewNotes.push(
+      `Check the ${service} entry in docs/TechStack.json before merging. Conflicting image updates target the same inventory entry.`,
+    );
   }
 
   return {
     ...(reviewNotes.length ? { reviewNotes } : {}),
-    markdown: applyEdits(markdown, markdownEdits, 'docs/TechStack.md'),
-    json: applyEdits(json, jsonEdits, 'docs/TechStack.json'),
+    markdown: applyEdits(markdown, markdownPlan.edits, 'docs/TechStack.md'),
+    json: applyEdits(json, jsonPlan.edits, 'docs/TechStack.json'),
   };
 }

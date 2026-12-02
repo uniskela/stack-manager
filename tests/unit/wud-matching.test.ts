@@ -162,10 +162,32 @@ describe('WUD image update matching', () => {
     ).toBe(status);
   });
 
-  it('ignores LinuxServer tags that WUD ranks above a more specific installed pin', () => {
+  it.each([
+    [
+      'ignores a truncated tag ranked above a more specific pin',
+      'prowlarr',
+      '3.1.0.5799-ls170',
+      '3.1.0',
+      { status: 'current', candidateTag: null },
+    ],
+    [
+      'keeps a genuine newer LinuxServer tag available',
+      'prowlarr',
+      '3.1.0.5799-ls170',
+      '3.1.0.5800-ls171',
+      { status: 'available', candidateTag: '3.1.0.5800-ls171' },
+    ],
+    [
+      'keeps an ls-only LinuxServer rebuild available',
+      'jackett',
+      '0.24.3009-ls26',
+      '0.24.3009-ls27',
+      { status: 'available', candidateTag: '0.24.3009-ls27' },
+    ],
+  ] as const)('%s', (_label, service, installedTag, candidateTag, expected) => {
     const image = {
-      name: 'prowlarr',
-      image: 'docker.io/linuxserver/prowlarr:3.1.0.5799-ls170',
+      name: service,
+      image: `docker.io/linuxserver/${service}:${installedTag}`,
       excluded: false,
       editable: true,
     };
@@ -175,66 +197,16 @@ describe('WUD image update matching', () => {
       [
         {
           ...observation,
-          service: 'prowlarr',
-          repository: 'index.docker.io/linuxserver/prowlarr',
-          installedTag: '3.1.0.5799-ls170',
-          candidateTag: '3.1.0',
+          service,
+          repository: `index.docker.io/linuxserver/${service}`,
+          installedTag,
+          candidateTag,
         },
       ],
       now,
       false,
     );
-    expect(result[0]).toMatchObject({ status: 'current', candidateTag: null });
-  });
-
-  it('keeps a genuine LinuxServer newer tag available', () => {
-    const image = {
-      name: 'prowlarr',
-      image: 'docker.io/linuxserver/prowlarr:3.1.0.5799-ls170',
-      excluded: false,
-      editable: true,
-    };
-    const result = matchImageUpdates(
-      [image],
-      binding,
-      [
-        {
-          ...observation,
-          service: 'prowlarr',
-          repository: 'index.docker.io/linuxserver/prowlarr',
-          installedTag: '3.1.0.5799-ls170',
-          candidateTag: '3.1.0.5800-ls171',
-        },
-      ],
-      now,
-      false,
-    );
-    expect(result[0]).toMatchObject({ status: 'available', candidateTag: '3.1.0.5800-ls171' });
-  });
-
-  it('keeps an ls-only LinuxServer rebuild available', () => {
-    const image = {
-      name: 'jackett',
-      image: 'docker.io/linuxserver/jackett:0.24.3009-ls26',
-      excluded: false,
-      editable: true,
-    };
-    const result = matchImageUpdates(
-      [image],
-      binding,
-      [
-        {
-          ...observation,
-          service: 'jackett',
-          repository: 'index.docker.io/linuxserver/jackett',
-          installedTag: '0.24.3009-ls26',
-          candidateTag: '0.24.3009-ls27',
-        },
-      ],
-      now,
-      false,
-    );
-    expect(result[0]).toMatchObject({ status: 'available', candidateTag: '0.24.3009-ls27' });
+    expect(result[0]).toMatchObject(expected);
   });
 
   it('does not choose between conflicting reports from replicas', () => {
