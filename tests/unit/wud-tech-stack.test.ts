@@ -269,6 +269,48 @@ describe('WUD TechStack edits', () => {
         beszel,
         { ...beszel, path: 'flowvps/other/docker-compose.yml', after: 'docker.io/henrygd/beszel:0.21.3' },
       ]),
-    ).toThrow();
+    ).toThrow(/conflicting image updates|overlapping image updates/);
+  });
+
+  it('refuses replica services that would rewrite one inventory row to different tags', () => {
+    const path = '100-casaos/n8n/docker-compose.yml';
+    const markdown =
+      '100-casaos\n- n8n sandbox-runner: ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0\n';
+    const json =
+      '{"stacks":[{"stack":"100-casaos","services":[' +
+      '{"name":"n8n sandbox-runner","image":"ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0"}]}]}';
+    expect(() =>
+      editWudTechStack({ markdown, json }, [
+        {
+          path,
+          service: 'sandbox-runner-1',
+          before: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.15.0',
+          after: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.17.0',
+        },
+        {
+          path,
+          service: 'sandbox-runner-2',
+          before: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.14.0',
+          after: 'ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:1.16.0',
+        },
+      ]),
+    ).toThrow(/conflicting image updates for the same inventory entry/);
+  });
+
+  it('refuses a non-replica name match whose inventory image drifted', () => {
+    const json =
+      '{"stacks":[{"stack":"100-casaos","services":[' +
+      '{"name":"n8n","image":"n8nio/n8n:3.4.0"},' +
+      '{"name":"other","image":"ghcr.io/example/n8n:3.4.0"}]}]}';
+    expect(() =>
+      editWudTechStack({ markdown: '100-casaos\n- n8n: n8nio/n8n:3.4.0\n', json }, [
+        {
+          path: '100-casaos/n8n/docker-compose.yml',
+          service: 'n8n',
+          before: 'ghcr.io/example/n8n:3.4.0',
+          after: 'ghcr.io/example/n8n:3.4.1',
+        },
+      ]),
+    ).toThrow(/must identify the same tagged image as Compose/);
   });
 });

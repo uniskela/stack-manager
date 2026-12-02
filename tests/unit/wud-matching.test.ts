@@ -212,6 +212,31 @@ describe('WUD image update matching', () => {
     expect(result[0]).toMatchObject({ status: 'available', candidateTag: '3.1.0.5800-ls171' });
   });
 
+  it('keeps an ls-only LinuxServer rebuild available', () => {
+    const image = {
+      name: 'jackett',
+      image: 'docker.io/linuxserver/jackett:0.24.3009-ls26',
+      excluded: false,
+      editable: true,
+    };
+    const result = matchImageUpdates(
+      [image],
+      binding,
+      [
+        {
+          ...observation,
+          service: 'jackett',
+          repository: 'index.docker.io/linuxserver/jackett',
+          installedTag: '0.24.3009-ls26',
+          candidateTag: '0.24.3009-ls27',
+        },
+      ],
+      now,
+      false,
+    );
+    expect(result[0]).toMatchObject({ status: 'available', candidateTag: '0.24.3009-ls27' });
+  });
+
   it('does not choose between conflicting reports from replicas', () => {
     expect(
       matchImageUpdates(

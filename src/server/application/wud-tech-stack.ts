@@ -44,8 +44,10 @@ function applyEdits(source: string, edits: Edit[], file: string): string {
   let result = '';
   let previous: Edit | undefined;
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
-    if (previous?.start === edit.start && previous.end === edit.end && previous.value === edit.value)
-      continue;
+    if (previous?.start === edit.start && previous.end === edit.end) {
+      if (previous.value === edit.value) continue;
+      throw new ValidationError(`${file} has conflicting image updates for the same inventory entry.`);
+    }
     previous = edit;
     if (edit.end > end) throw new ValidationError(`${file} has overlapping image updates.`);
     result = edit.value + source.slice(edit.end, end) + result;
@@ -203,20 +205,21 @@ function jsonEdit(
         taggedImage(image.value)?.repository === oldPin.repository
       );
     });
-  // Prefer a name match with the Compose image. When the name points at a different
-  // documented image (replica dependents) or only a replica suffix remains, fall
-  // back to the unique same-repository inventory row.
+  // Prefer a name match with the Compose image. Only replica services may fall
+  // back to a unique same-repository inventory row (dependent / alias pins).
   const namedWithImage = withMatchingImage(named);
-  const serviceNode = requireOne(
-    namedWithImage.length
-      ? namedWithImage
-      : named.length || /-\d+$/.test(service)
-        ? withMatchingImage(serviceNodes)
-        : [],
-    file,
-  );
+  const serviceNode = namedWithImage.length
+    ? requireOne(namedWithImage, file)
+    : /-\d+$/.test(service)
+      ? requireOne(withMatchingImage(serviceNodes), file)
+      : requireOne(named, file);
   const image = serviceNode.get('image', true);
-  if (!isScalar(image) || typeof image.value !== 'string' || !image.range) {
+  if (
+    !isScalar(image) ||
+    typeof image.value !== 'string' ||
+    !image.range ||
+    taggedImage(image.value)?.repository !== oldPin.repository
+  ) {
     throw new ValidationError(
       `${file} must identify the same tagged image as Compose for ${service}. Check the inventory entry and preview again.`,
     );

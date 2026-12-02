@@ -96,28 +96,32 @@ export function isImageDigest(digest: string): boolean {
 }
 
 /** Numeric dotted tags, optionally with a LinuxServer `-lsN` build suffix. */
-function numericTagParts(tag: string): number[] | null {
-  const match = /^v?(\d+(?:\.\d+)*)(?:-ls\d+)?$/i.exec(tag);
+function numericTagParts(tag: string): { parts: number[]; ls: number | null } | null {
+  const match = /^v?(\d+(?:\.\d+)*)(?:-ls(\d+))?$/i.exec(tag);
   if (!match?.[1]) return null;
   const parts = match[1].split('.').map(Number);
-  return parts.length > 0 && parts.every(Number.isSafeInteger) ? parts : null;
+  if (parts.length === 0 || !parts.every(Number.isSafeInteger)) return null;
+  const ls = match[2] === undefined ? null : Number(match[2]);
+  if (ls !== null && !Number.isSafeInteger(ls)) return null;
+  return { parts, ls };
 }
 
 /**
  * Compare parseable image tags. Returns null when either side is not a dotted
  * numeric tag (with an optional LinuxServer `-lsN` suffix). Longer equal-prefix
  * versions sort higher so `3.1.0.5799-ls170` stays above a truncated `3.1.0`.
+ * Equal numerics then compare `-lsN` build numbers (missing `-ls` sorts lowest).
  */
 export function compareImageTags(left: string, right: string): number | null {
   const a = numericTagParts(left);
   const b = numericTagParts(right);
   if (!a || !b) return null;
-  const length = Math.max(a.length, b.length);
+  const length = Math.max(a.parts.length, b.parts.length);
   for (let index = 0; index < length; index++) {
-    const diff = (a[index] ?? 0) - (b[index] ?? 0);
+    const diff = (a.parts[index] ?? 0) - (b.parts[index] ?? 0);
     if (diff) return diff;
   }
-  return 0;
+  return (a.ls ?? -1) - (b.ls ?? -1);
 }
 
 /** True when candidate is newer, false when not, null when tags cannot be compared. */
