@@ -251,6 +251,26 @@ function jsonEdit(
   return { start: tagEnd - rawTag.length, end: tagEnd, value: newTag };
 }
 
+/** Rejects malformed requests outright; these are caller errors, not inventory drift. */
+function validatedUpdate({ path, service, before, after }: Update) {
+  let normalizedPath: string;
+  try {
+    normalizedPath = normalizeRepoPath(path);
+  } catch {
+    throw new ValidationError('TechStack update requires a repository-relative Compose path.');
+  }
+  const [stack, ...parts] = normalizedPath.split('/');
+  if (path !== normalizedPath || !stack || parts.length === 0 || !service) {
+    throw new ValidationError('TechStack update requires a repository-relative Compose path and service.');
+  }
+  const oldPin = taggedImage(before);
+  const newPin = taggedImage(after);
+  if (!oldPin || !newPin || oldPin.repository !== newPin.repository) {
+    throw new ValidationError('TechStack update requires two explicit tags for the same image repository.');
+  }
+  return { service, stack, composeDir: parts.at(-2), oldPin, newPin };
+}
+
 export function editWudTechStack(
   files: Files,
   updates: readonly Update[],
@@ -263,23 +283,8 @@ export function editWudTechStack(
   const markdownEdits: TrackedEdit[] = [];
   const jsonEdits: TrackedEdit[] = [];
 
-  for (const { path, service, before, after } of updates) {
-    let normalizedPath: string;
-    try {
-      normalizedPath = normalizeRepoPath(path);
-    } catch {
-      throw new ValidationError('TechStack update requires a repository-relative Compose path.');
-    }
-    const [stack, ...parts] = normalizedPath.split('/');
-    if (path !== normalizedPath || !stack || parts.length === 0 || !service) {
-      throw new ValidationError('TechStack update requires a repository-relative Compose path and service.');
-    }
-    const oldPin = taggedImage(before);
-    const newPin = taggedImage(after);
-    if (!oldPin || !newPin || oldPin.repository !== newPin.repository) {
-      throw new ValidationError('TechStack update requires two explicit tags for the same image repository.');
-    }
-    const composeDir = parts.at(-2);
+  for (const update of updates) {
+    const { service, stack, composeDir, oldPin, newPin } = validatedUpdate(update);
     // An unmatched inventory entry is flagged for review without aborting the rest of the batch.
     // Its Markdown row stays untouched too, so the two documents never disagree about the pin.
     const inventoryEdit = jsonEdit(json, stacks, stack, service, composeDir, oldPin, newPin.tag);
