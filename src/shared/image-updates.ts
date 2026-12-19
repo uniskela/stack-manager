@@ -303,30 +303,21 @@ export function discoverWudMappings(
   choiceStackId?: string,
 ): WudMappingDiscovery {
   const matchesByProject = new Map<string, number>();
-  const matchesByStack = [];
-  let choices: WudMappingCandidate[] = [];
-  let withheld: WudMappingDiscovery['withheld'] = [];
-  for (const match of wudMappingCandidates(stacks, claimed, observations, now)) {
+  const matchesByStack = Array.from(wudMappingCandidates(stacks, claimed, observations, now));
+  for (const match of matchesByStack) {
     for (const candidate of match.plausible) {
       const key = bindingKey(candidate);
       matchesByProject.set(key, (matchesByProject.get(key) ?? 0) + 1);
     }
-    if (match.stackId === choiceStackId) {
-      choices = match.candidates;
-      withheld = match.withheld;
-    }
-    matchesByStack.push(match);
   }
 
   const suggestions: WudMappingDiscovery['suggestions'] = [];
   const ambiguousStacks: WudMappingStack[] = [];
   const unmatchedStacks: WudMappingDiscovery['unmatchedStacks'] = [];
-  let choiceIssue: WudMappingIssue | null = null;
   for (const { stackId, stackName, candidates, plausible, issue } of matchesByStack) {
     const first = candidates[0];
     if (!first) {
       unmatchedStacks.push({ stackId, stackName, issue });
-      if (stackId === choiceStackId) choiceIssue = issue;
     } else if (
       candidates.length === 1 &&
       plausible.length === 1 &&
@@ -335,29 +326,27 @@ export function discoverWudMappings(
       suggestions.push({ stackId, stackName, ...first });
     } else {
       ambiguousStacks.push({ stackId, stackName });
-      if (stackId === choiceStackId && plausible.length > candidates.length)
-        choiceIssue = 'competing_project';
     }
+  }
+  const selected = matchesByStack.find(({ stackId }) => stackId === choiceStackId);
+  const ambiguousChoice = ambiguousStacks.some(({ stackId }) => stackId === choiceStackId);
+  let choiceIssue = unmatchedStacks.find(({ stackId }) => stackId === choiceStackId)?.issue ?? null;
+  if (ambiguousChoice && selected && selected.plausible.length > selected.candidates.length) {
+    choiceIssue = 'competing_project';
   }
   return {
     suggestions,
     ambiguousStacks,
     ambiguousCount: ambiguousStacks.length,
-    choices: ambiguousStacks.some(({ stackId }) => stackId === choiceStackId) ? choices : [],
-    withheld,
+    choices: ambiguousChoice ? (selected?.candidates ?? []) : [],
+    withheld: selected?.withheld ?? [],
     unmatchedCount: unmatchedStacks.length,
     unmatchedStacks,
     choiceIssue,
   };
 }
 
-function* wudMappingCandidates(
-  stacks: ReadonlyArray<WudMappingStack & { images: readonly StackImage[] }>,
-  claimed: readonly WudBinding[],
-  observations: readonly WudServiceEvidence[],
-  now: Date,
-) {
-  const reserved = new Set(claimed.map(bindingKey));
+function indexWudProjects(observations: readonly WudServiceEvidence[]) {
   const projects = new Map<string, { binding: WudBinding; services: Map<string, WudServiceEvidence[]> }>();
   for (const row of observations) {
     const key = bindingKey(row);
@@ -370,7 +359,17 @@ function* wudMappingCandidates(
     project.services.set(row.service, replicas);
     projects.set(key, project);
   }
+  return projects;
+}
 
+function* wudMappingCandidates(
+  stacks: ReadonlyArray<WudMappingStack & { images: readonly StackImage[] }>,
+  claimed: readonly WudBinding[],
+  observations: readonly WudServiceEvidence[],
+  now: Date,
+) {
+  const reserved = new Set(claimed.map(bindingKey));
+  const projects = indexWudProjects(observations);
   for (const { stackId, stackName, images } of stacks) {
     const services = images.flatMap((image) => {
       const ref = image.editable && !image.excluded && image.image ? imageReference(image.image) : null;
@@ -417,11 +416,9 @@ function matchingServices(
     } else if (usable.some((row) => !matchesInstalled(row, ref))) drifted = true;
     else matched.push(name);
   }
-  const issue: WudMappingIssue | null = unusable
-    ? 'observation_unusable'
-    : drifted
-      ? 'deployed_image_differs'
-      : null;
+  let issue: WudMappingIssue | null = null;
+  if (unusable) issue = 'observation_unusable';
+  else if (drifted) issue = 'deployed_image_differs';
   return { hasIdentity, matched, issue };
 }
 

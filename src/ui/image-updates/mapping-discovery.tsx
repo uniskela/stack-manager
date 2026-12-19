@@ -17,6 +17,9 @@ import { Alert } from '@/ui/primitives/alert';
 import { Button } from '@/ui/primitives/button';
 import { TableWrap } from '@/ui/primitives/table-wrap';
 
+type DiscoveryResult = Discovery & { linked: { checked: number; attention: number } | null };
+type MappingActivity = 'find' | 'save' | null;
+
 export function WudMappingDiscovery({
   workspaceId,
   stackId,
@@ -24,16 +27,11 @@ export function WudMappingDiscovery({
 }: Readonly<{ workspaceId: string; stackId?: string; labelledBy: string }>) {
   const router = useRouter();
   const endpoint = `/api/workspaces/${workspaceId}/image-updates/mappings`;
-  const [discovery, setDiscovery] = useState<
-    (Discovery & { linked: { checked: number; attention: number } | null }) | null
-  >(null);
-  const [busy, setBusy] = useState<'find' | 'save' | null>(null);
+  const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null);
+  const [busy, setBusy] = useState<MappingActivity>(null);
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState<{ code?: string; message: string } | null>(null);
   const found = discovery?.suggestions.filter((item) => !stackId || item.stackId === stackId) ?? [];
-  const displayed = found.slice(0, MAX_WUD_MAPPINGS_PER_SAVE);
-  const choices = discovery?.choices ?? [];
-  const ambiguousStacks = stackId ? [] : (discovery?.ambiguousStacks ?? []);
 
   async function find() {
     setBusy('find');
@@ -76,9 +74,6 @@ export function WudMappingDiscovery({
     }
   }
 
-  const choiceIssue = discovery?.choiceIssue;
-  const linked = discovery?.linked;
-
   return (
     <div className="stack">
       <div className="actions">
@@ -86,34 +81,53 @@ export function WudMappingDiscovery({
           {stackId ? 'Find WUD matches' : 'Reconcile WUD matches'}
         </Button>
       </div>
-      {linked ? (
-        <p role="status">
-          Checked {linked.checked} {linked.checked === 1 ? 'saved match' : 'saved matches'}.
-          {linked.attention > 0 ? (
-            <>
-              {' '}
-              <Link href="?view=setup#wud-stack-attention">
-                {linked.attention} {linked.attention === 1 ? 'linked stack needs' : 'linked stacks need'}{' '}
-                attention
-              </Link>
-              .
-            </>
-          ) : null}
-        </p>
+      {discovery ? (
+        <WudDiscoveryResults
+          workspaceId={workspaceId}
+          stackId={stackId}
+          labelledBy={labelledBy}
+          discovery={discovery}
+          found={found}
+          busy={busy}
+          save={save}
+        />
       ) : null}
-      {choiceIssue ? (
-        <p role="status">{mappingIssues[choiceIssue]}</p>
-      ) : discovery && !displayed.length && !choices.length && !ambiguousStacks.length ? (
-        <p className="muted">
-          <output>{stackId ? 'No matching project found.' : 'No new matches to save.'}</output>
-        </p>
-      ) : null}
-      {stackId && choiceIssue ? (
-        <Link href={`/w/${workspaceId}/stacks/image-updates?view=observations#wud-observations`}>
-          View workspace WUD observations
-        </Link>
-      ) : null}
-      {discovery?.withheld.length ? (
+      <output>{message}</output>
+      {problem ? <WudMappingProblem workspaceId={workspaceId} problem={problem} /> : null}
+    </div>
+  );
+}
+
+function WudDiscoveryResults({
+  workspaceId,
+  stackId,
+  labelledBy,
+  discovery,
+  found,
+  busy,
+  save,
+}: Readonly<{
+  workspaceId: string;
+  stackId?: string;
+  labelledBy: string;
+  discovery: DiscoveryResult;
+  found: Discovery['suggestions'];
+  busy: MappingActivity;
+  save: (mappings: WudMappingSelection[], confirmChoice?: true) => Promise<void>;
+}>) {
+  const displayed = found.slice(0, MAX_WUD_MAPPINGS_PER_SAVE);
+  const choices = discovery.choices;
+  const ambiguousStacks = stackId ? [] : discovery.ambiguousStacks;
+  const noMatches = !displayed.length && !choices.length && !ambiguousStacks.length;
+  return (
+    <>
+      <WudDiscoveryStatus
+        workspaceId={workspaceId}
+        stackId={stackId}
+        discovery={discovery}
+        noMatches={noMatches}
+      />
+      {discovery.withheld.length ? (
         <ul className="list">
           {discovery.withheld.map(({ watcher, project, issue }) => (
             <li key={watcher + ':' + project}>
@@ -189,7 +203,7 @@ export function WudMappingDiscovery({
           </ul>
         </div>
       ) : null}
-      {!stackId && discovery && discovery.unmatchedStacks.length > 0 ? (
+      {!stackId && discovery.unmatchedStacks.length > 0 ? (
         <details>
           <summary>
             No match for {discovery.unmatchedCount} {discovery.unmatchedCount === 1 ? 'stack' : 'stacks'}
@@ -204,9 +218,51 @@ export function WudMappingDiscovery({
           </ul>
         </details>
       ) : null}
-      <output>{message}</output>
-      {problem ? <WudMappingProblem workspaceId={workspaceId} problem={problem} /> : null}
-    </div>
+    </>
+  );
+}
+
+function WudDiscoveryStatus({
+  workspaceId,
+  stackId,
+  discovery,
+  noMatches,
+}: Readonly<{ workspaceId: string; stackId?: string; discovery: DiscoveryResult; noMatches: boolean }>) {
+  const { linked, choiceIssue } = discovery;
+  let message = '';
+  if (choiceIssue) message = mappingIssues[choiceIssue];
+  else if (noMatches) message = stackId ? 'No matching project found.' : 'No new matches to save.';
+
+  return (
+    <>
+      {linked ? (
+        <p>
+          <output>
+            Checked {linked.checked} {linked.checked === 1 ? 'saved match' : 'saved matches'}.
+          </output>
+          {linked.attention > 0 ? (
+            <>
+              {' '}
+              <Link href="?view=setup#wud-stack-attention">
+                {linked.attention} {linked.attention === 1 ? 'linked stack needs' : 'linked stacks need'}{' '}
+                attention
+              </Link>
+              .
+            </>
+          ) : null}
+        </p>
+      ) : null}
+      {message ? (
+        <p className="muted">
+          <output>{message}</output>
+        </p>
+      ) : null}
+      {stackId && choiceIssue ? (
+        <Link href={`/w/${workspaceId}/stacks/image-updates?view=observations#wud-observations`}>
+          View workspace WUD observations
+        </Link>
+      ) : null}
+    </>
   );
 }
 

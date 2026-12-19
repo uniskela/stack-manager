@@ -77,46 +77,54 @@ function normalizeImage(raw: unknown) {
   };
 }
 
-function normalizeObservation(entry: unknown): WudSnapshotRow {
-  const raw = rowSchema.safeParse(entry);
-  if (!raw.success) return { issues: ['invalid_row'], available: null, digestOnly: false };
-  const labels = labelFields.safeParse(raw.data.labels).data;
+function observationLabels(raw: unknown) {
+  const labels = labelFields.safeParse(raw).data;
   const rawProject = labels?.['com.docker.compose.project'];
   const rawService = labels?.['com.docker.compose.service'];
   const project = identifier.safeParse(rawProject).data;
   const service = identifier.safeParse(rawService).data;
+  const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
+  const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
+  const missingCompose = rawProject == null || rawService == null;
+  return {
+    compose: project && service ? { project, service } : undefined,
+    swarm: namespace && serviceName ? { namespace, serviceName } : undefined,
+    composeIssue: missingCompose
+      ? ('missing_compose_identity' as const)
+      : ('invalid_compose_identity' as const),
+  };
+}
+
+function normalizeObservation(entry: unknown): WudSnapshotRow {
+  const raw = rowSchema.safeParse(entry);
+  if (!raw.success) return { issues: ['invalid_row'], available: null, digestOnly: false };
+  const { compose, swarm, composeIssue } = observationLabels(raw.data.labels);
   const watcher = identifier.safeParse(raw.data.watcher).data;
   const image = normalizeImage(raw.data.image);
   const update = updateSchema.safeParse(entry).data;
   const updateAvailable = z.boolean().safeParse(raw.data.updateAvailable).data;
   const digestOnly = raw.data.updateKind?.kind === 'digest';
-  if (!watcher || !project || !service || !image?.tag || !update) {
+  if (!watcher || !compose || !image?.tag || !update) {
     const issues: WudIntakeIssue[] = [];
     if (!watcher) issues.push('invalid_watcher');
-    if (!project || !service) {
-      const missing = rawProject == null || rawService == null;
-      issues.push(missing ? 'missing_compose_identity' : 'invalid_compose_identity');
-    }
+    if (!compose) issues.push(composeIssue);
     if (!image?.tag) issues.push('unsupported_image');
     if (!update) issues.push('invalid_update_result');
-    const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
-    const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
     return {
       issues,
       available: updateAvailable ?? null,
       digestOnly,
-      ...(watcher ? { watcher } : {}),
-      ...(project && service ? { compose: { project, service } } : {}),
-      ...(namespace && serviceName ? { swarm: { namespace, serviceName } } : {}),
-      ...(image ? { image: image.evidence } : {}),
+      watcher,
+      compose,
+      swarm,
+      image: image?.evidence,
     };
   }
   const checkedAt = Date.parse(update.checkedAt ?? '');
   const changelogUrl = update.result?.changelogUrl && safeChangelogUrl(update.result.changelogUrl);
   const observation: WudObservation = {
     watcher,
-    project,
-    service,
+    ...compose,
     ...image.evidence,
     installedTag: image.tag,
     checkedAt: Number.isFinite(checkedAt) ? new Date(checkedAt).toISOString() : null,

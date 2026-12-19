@@ -74,32 +74,31 @@ export function summarizeWudSnapshot(
     outcomes.set(outcome, bucket);
   }
 
-  function countObservation(row: WudObservation) {
-    count(classify(row), row.available, row.digestOnly, [row.watcher, row.project, row.service].join(' · '));
-  }
-
   const legacy = Array.isArray(snapshot);
-  if (legacy) {
-    for (const row of snapshot) countObservation(row);
-  } else {
-    for (const row of snapshot.rows) {
-      if ('observation' in row) {
-        countObservation(row.observation);
-      } else {
-        const identity = row.compose
-          ? [row.compose.project, row.compose.service]
-          : [row.swarm?.serviceName, row.image?.repository];
-        const example = [row.watcher, ...identity].filter(Boolean).join(' · ');
-        count(row.issues[0] ?? 'invalid_row', row.available, row.digestOnly, example);
-        for (const issue of row.issues.slice(1)) {
-          additionalIssues.set(issue, (additionalIssues.get(issue) ?? 0) + 1);
-        }
-      }
+  const rows = legacy ? snapshot.map((observation) => ({ observation })) : snapshot.rows;
+  for (const row of rows) {
+    if ('observation' in row) {
+      const observation = row.observation;
+      count(
+        classify(observation),
+        observation.available,
+        observation.digestOnly,
+        [observation.watcher, observation.project, observation.service].join(' · '),
+      );
+      continue;
+    }
+    const identity = row.compose
+      ? [row.compose.project, row.compose.service]
+      : [row.swarm?.serviceName, row.image?.repository];
+    const example = [row.watcher, ...identity].filter(Boolean).join(' · ');
+    count(row.issues[0] ?? 'invalid_row', row.available, row.digestOnly, example);
+    for (const issue of row.issues.slice(1)) {
+      additionalIssues.set(issue, (additionalIssues.get(issue) ?? 0) + 1);
     }
   }
   return {
     complete: !legacy,
-    total: legacy ? snapshot.length : snapshot.rows.length,
+    total: rows.length,
     reportedUpdates,
     digestReports,
     unknownUpdateState,
