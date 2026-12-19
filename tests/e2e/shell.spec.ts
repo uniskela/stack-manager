@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { ADMIN, AUTH_STATE, expectAccessible, WORKSPACE_NAME } from './support';
+import { ADMIN, AUTH_STATE, expectAccessible, SAMPLE_REMOTE, SAMPLE_STATE, WORKSPACE_NAME } from './support';
 
 const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1280) <= 860;
 
@@ -75,11 +76,11 @@ test.describe('signed in', () => {
     await page.goto('/');
     const nav = await openNav(page);
     await nav.getByRole('link', { name: 'Image updates' }).click();
-    await expect(page.getByRole('link', { name: /Updates available/ })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: /Git tag suggestions/ })).toHaveAttribute(
       'aria-current',
       'page',
     );
-    await page.getByRole('link', { name: /Stacks needing setup/ }).click();
+    await page.getByRole('link', { name: /Stacks needing attention/ }).click();
     await expect(page.getByRole('heading', { name: 'Match stacks to WUD' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'Image updates' })).toBeVisible();
     await expectAccessible(page);
@@ -89,6 +90,20 @@ test.describe('signed in', () => {
     await expect(page.getByLabel('WUD URL')).toBeVisible();
     await expect(page.getByLabel('WUD read token')).toHaveAttribute('type', 'password');
     await expect(page.getByRole('button', { name: 'Test and save' })).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  test('opens workspace matching from an individual WUD setup page', async ({ page }) => {
+    test.skip(!SAMPLE_REMOTE, 'Set E2E_GIT_REMOTE to exercise stack navigation.');
+    const { workspaceId, stackId } = JSON.parse(readFileSync(SAMPLE_STATE, 'utf8'));
+    await page.goto(`/w/${workspaceId}/stacks/${stackId}/image-updates/setup`);
+    await page.getByRole('link', { name: 'Match all stacks' }).click();
+    await expect(page).toHaveURL(/\/stacks\/image-updates\?view=setup#wud-matches$/);
+    await expect(page.locator('#wud-matches')).toBeVisible();
+    await expect(page.getByRole('link', { name: /Stacks needing attention/ })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     await expectAccessible(page);
   });
 

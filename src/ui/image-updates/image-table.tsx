@@ -40,7 +40,7 @@ export function ImageUpdateTable({
               {connected ? (
                 <td>
                   <span className={image.status === 'available' ? 'pill ok' : undefined}>
-                    {labels[image.status]}
+                    {image.notNewer ? 'WUD candidate is not newer than Git' : labels[image.status]}
                   </span>
                   {image.scanTimeUnavailable ? (
                     <div className="fine-print">WUD scan time unavailable</div>

@@ -17,7 +17,7 @@ afterEach(async () => h?.cleanup());
 
 describe('WUD connections', () => {
   it('queues independent due connections and reports each enqueue failure', async () => {
-    h = await createHarness({ overrides: { wudClient: { read: vi.fn().mockResolvedValue([]) } } });
+    h = await createHarness({ overrides: { wudClient: { read: vi.fn().mockResolvedValue({ rows: [] }) } } });
     const { workspaces, auth, imageUpdates, jobs } = h.container;
     const { user } = await auth.setupAdmin(
       { username: 'admin', password: 'a random test password' },
@@ -54,7 +54,7 @@ describe('WUD connections', () => {
   });
 
   it('tests a connection, keeps its token server-side and refreshes through a deduplicated job', async () => {
-    const read = vi.fn().mockResolvedValue([]);
+    const read = vi.fn().mockResolvedValue({ rows: [] });
     h = await createHarness({ overrides: { wudClient: { read } } });
     const { workspaces, auth, imageUpdates, worker, jobs } = h.container;
     const actor = await auth.setupAdmin(
@@ -109,7 +109,7 @@ describe('WUD image updates over authenticated routes', () => {
         'cache/compose.yaml': 'services:\n  cache:\n    image: redis:7.2\n',
       });
       const time = new Date().toISOString();
-      const read = vi.fn().mockResolvedValue([
+      const rows = [
         {
           watcher: 'local',
           project: 'wiki',
@@ -136,7 +136,11 @@ describe('WUD image updates over authenticated routes', () => {
           candidateTag: null,
           digestOnly: false,
         },
-      ]);
+      ];
+      const ignored = { issues: ['missing_compose_identity'], available: true, digestOnly: true } as const;
+      const read = vi
+        .fn()
+        .mockResolvedValue({ rows: [...rows.map((observation) => ({ observation })), ignored] });
       h = await createHarness({ overrides: { ...gitServerOverrides(git), wudClient: { read } } });
       const { auth, workspaces, worker, stacks, source, imageUpdates } = h.container;
       const { user, token: sessionToken } = await auth.setupAdmin(
@@ -180,6 +184,16 @@ describe('WUD image updates over authenticated routes', () => {
       expect((await call(wudMappings.GET, { params: request.params })).status).toBe(401);
       const suggestions = await call(wudMappings.GET, request);
       expect(suggestions.status).toBe(200);
+      expect((await imageUpdates.queue(workspaceId)).observationReport).toMatchObject({
+        complete: true,
+        total: 3,
+        reportedUpdates: 2,
+        digestReports: 1,
+        outcomes: [
+          { outcome: 'unlinked_project', observations: 2, updates: 1 },
+          { outcome: 'missing_compose_identity', observations: 1, updates: 1 },
+        ],
+      });
       expect(suggestions.json.suggestions).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ stackId, watcher: 'local', project: 'wiki', matchedServices: ['app'] }),
@@ -213,9 +227,8 @@ describe('WUD image updates over authenticated routes', () => {
       );
 
       expect((await call(stackUpdates.DELETE, { ...base, method: 'DELETE' })).status).toBe(200);
-      const rows = await read();
       const alternate = { ...rows[0], watcher: 'alternate-host' };
-      read.mockResolvedValueOnce([...rows, alternate]);
+      read.mockResolvedValueOnce({ rows: [...rows, alternate].map((observation) => ({ observation })) });
       await imageUpdates.requestRefresh(workspaceId);
       await worker.runOnce();
       const scoped = { ...request, path: `/api/test?stackId=${stackId}` };
@@ -234,6 +247,10 @@ describe('WUD image updates over authenticated routes', () => {
       expect((await call(stackUpdates.GET, base)).json.binding).toEqual({
         watcher: 'alternate-host',
         project: 'wiki',
+      });
+      expect((await call(wudMappings.GET, request)).json).toMatchObject({
+        suggestions: [],
+        linked: { checked: 2, attention: 0 },
       });
       const file = await source.readFile(workspaceId, stack!.repository.id, '', 'compose.yaml');
       await source.saveDraft(

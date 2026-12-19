@@ -58,6 +58,8 @@ function arrange(stacks: Stack[], policies: Record<string, FileView>) {
     allStacks: [],
     needsSetup: [],
     unboundCount: 0,
+    counts: { suggestions: stacks.length, linkedServices: stacks.length, missingServices: 0 },
+    observationReport: null,
     inventory: stacks.map(({ id, name }) => ({
       stackId: id,
       stackName: name,
@@ -140,6 +142,12 @@ describe('WUD image update automation', () => {
       allStacks: [],
       needsSetup: [],
       unboundCount: 0,
+      counts: {
+        suggestions: MAX_IMAGE_UPDATE_CANDIDATES + 2,
+        linkedServices: MAX_IMAGE_UPDATE_CANDIDATES + 3,
+        missingServices: 0,
+      },
+      observationReport: null,
       inventory: [
         {
           ...ready,

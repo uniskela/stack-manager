@@ -6,6 +6,7 @@ import { getContainer } from '@/server/container';
 import { WudRefresh } from '@/ui/image-updates/forms';
 import { ImageUpdateTable } from '@/ui/image-updates/image-table';
 import { WudMappingDiscovery } from '@/ui/image-updates/mapping-discovery';
+import { WudObservationReport } from '@/ui/image-updates/observation-report';
 import { ImageUpdatePlanner } from '@/ui/image-updates/planner';
 import { ImageUpdatePullRequests } from '@/ui/image-updates/pull-requests';
 import { ButtonLink } from '@/ui/primitives/button';
@@ -23,10 +24,8 @@ export default async function WorkspaceImageUpdatesPage({
 }>) {
   const { workspaceId } = await params;
   const { imageUpdates, config } = getContainer();
-  const [{ connection, refreshing }, { inventory, allStacks, needsSetup, unboundCount }] = await Promise.all([
-    imageUpdates.settings(workspaceId),
-    imageUpdates.queue(workspaceId),
-  ]);
+  const [{ connection, refreshing }, { inventory, allStacks, needsSetup, counts, observationReport }] =
+    await Promise.all([imageUpdates.settings(workspaceId), imageUpdates.queue(workspaceId)]);
   const base = `/w/${workspaceId}`;
   const selected = (await searchParams).view;
   const view = selected === 'all' || selected === 'setup' ? selected : 'available';
@@ -37,14 +36,14 @@ export default async function WorkspaceImageUpdatesPage({
   const tabs = [
     {
       value: 'available',
-      label: 'Updates available',
-      count: available.reduce((sum, stack) => sum + stack.images.length, 0),
+      label: 'Git tag suggestions',
+      count: counts.suggestions,
     },
-    { value: 'setup', label: 'Stacks needing setup', count: needsSetup.length },
+    { value: 'setup', label: 'Stacks needing attention', count: needsSetup.length },
     {
       value: 'all',
-      label: 'All linked images',
-      count: inventory.reduce((sum, stack) => sum + stack.images.length, 0),
+      label: 'Linked services',
+      count: counts.linkedServices,
     },
   ];
   return (
@@ -65,6 +64,19 @@ export default async function WorkspaceImageUpdatesPage({
       ) : (
         <p className="muted">Connect What’s Up Docker to see suggested image tags for this workspace.</p>
       )}
+      {connection ? (
+        <Section id="wud-matches" title="WUD matches">
+          <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
+        </Section>
+      ) : null}
+      {observationReport ? (
+        <WudObservationReport
+          workspaceId={workspaceId}
+          report={observationReport}
+          missingServices={counts.missingServices}
+          open={selected === 'observations' || undefined}
+        />
+      ) : null}
       <nav className="actions" aria-label="Image update filters">
         {tabs.map((tab) => (
           <ButtonLink
@@ -86,7 +98,6 @@ export default async function WorkspaceImageUpdatesPage({
           stacks={needsSetup}
           hasStacks={allStacks.length > 0}
           connected={Boolean(connection)}
-          unboundCount={unboundCount}
         />
       ) : (
         <>
@@ -126,13 +137,11 @@ function WudSetupList({
   stacks,
   hasStacks,
   connected,
-  unboundCount,
 }: Readonly<{
   workspaceId: string;
   stacks: Awaited<ReturnType<ImageUpdateService['queue']>>['needsSetup'];
   hasStacks: boolean;
   connected: boolean;
-  unboundCount: number;
 }>) {
   const sourceHints = {
     invalid: 'Check invalid Compose source',
@@ -141,7 +150,7 @@ function WudSetupList({
   const setupLabel = connected ? 'Match WUD project' : 'Set up WUD';
   const emptyMessage = hasStacks ? 'All stacks are linked to WUD.' : 'Add a stack to match it to WUD.';
   return (
-    <Section id="wud-matches" title="Match stacks to WUD">
+    <Section id={connected ? 'wud-stack-attention' : 'wud-matches'} title="Match stacks to WUD">
       {stacks.length > 0 ? (
         <ul className="list">
           {stacks.map((stack) => {
@@ -162,9 +171,6 @@ function WudSetupList({
       ) : (
         <p>{emptyMessage}</p>
       )}
-      {connected && unboundCount > 0 ? (
-        <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
-      ) : null}
     </Section>
   );
 }

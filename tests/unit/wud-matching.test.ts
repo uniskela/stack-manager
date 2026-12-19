@@ -30,7 +30,7 @@ describe('WUD mapping discovery', () => {
     const matches = discoverWudMappings(
       [stack],
       [],
-      [observation, { ...observation, watcher: 'other', installedTag: '1.25' }],
+      [observation, { ...observation, watcher: 'other', service: 'other-service' }],
       now,
     );
     expect(matches).toMatchObject({
@@ -45,6 +45,23 @@ describe('WUD mapping discovery', () => {
       ],
       ambiguousCount: 0,
       unmatchedCount: 0,
+    });
+  });
+
+  it('withholds a unique suggestion when a better-covered project has a drifted service', () => {
+    const worker = { ...service, name: 'worker' };
+    const observations = [
+      observation,
+      { ...observation, service: 'worker', installedTag: '1.25' },
+      { ...observation, watcher: 'other' },
+    ];
+    expect(
+      discoverWudMappings([{ ...stack, images: [service, worker] }], [], observations, now, stack.stackId),
+    ).toMatchObject({
+      suggestions: [],
+      ambiguousCount: 1,
+      choiceIssue: 'competing_project',
+      choices: [{ watcher: 'other', project: 'wiki', matchedServices: ['web'] }],
     });
   });
 

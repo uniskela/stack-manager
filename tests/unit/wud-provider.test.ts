@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeWudObservations, WudClient, wudBaseUrl } from '@/server/providers/wud/client';
+import { normalizeWudSnapshot, WudClient, wudBaseUrl } from '@/server/providers/wud/client';
+import { matchableWudObservations } from '@/shared/wud-snapshot';
 
 const sample = {
   id: 'fixture-id',
@@ -17,7 +18,7 @@ const sample = {
 
 describe('WUD response handling', () => {
   it('retains only normalized fields needed to compare a Compose service', () => {
-    expect(normalizeWudObservations([sample, { ...sample, labels: {} }])).toEqual([
+    expect(matchableWudObservations(normalizeWudSnapshot([sample]))).toEqual([
       {
         watcher: 'local',
         project: 'wiki',
@@ -34,8 +35,46 @@ describe('WUD response handling', () => {
     ]);
   });
 
+  it('accounts for rejected rows without trusting their metadata or losing a known WUD update', () => {
+    const swarm = {
+      ...sample,
+      labels: {
+        'com.docker.stack.namespace': 'example',
+        'com.docker.swarm.service.name': 'example_web',
+        'arbitrary.label': 'discard-this-value',
+      },
+      updateKind: { kind: 'digest' },
+    };
+    const snapshot = normalizeWudSnapshot([
+      swarm,
+      { ...sample, result: { tag: 'invalid tag' } },
+      { ...sample, image: { ...sample.image, registry: { url: 'not a registry' } } },
+      { ...sample, updateAvailable: 'unknown' },
+      { ...sample, watcher: 'invalid watcher' },
+      { ...sample, labels: { ...sample.labels, 'com.docker.compose.project': 'bad project' } },
+      null,
+    ]);
+    expect(matchableWudObservations(snapshot)).toEqual([]);
+    expect(JSON.stringify(snapshot)).not.toContain('discard-this-value');
+    expect(snapshot.rows).toMatchObject([
+      {
+        issues: ['missing_compose_identity'],
+        available: true,
+        digestOnly: true,
+        swarm: { namespace: 'example', serviceName: 'example_web' },
+        image: { repository: 'index.docker.io/library/nginx', installedTag: '1.26' },
+      },
+      { issues: ['invalid_update_result'], available: true },
+      { issues: ['unsupported_image'], available: true },
+      { issues: ['invalid_update_result'], available: null },
+      { issues: ['invalid_watcher'], available: true },
+      { issues: ['invalid_compose_identity'], available: true },
+      { issues: ['invalid_row'], available: null },
+    ]);
+  });
+
   it('rejects a single object in place of a snapshot', () => {
-    expect(() => normalizeWudObservations(sample)).toThrow('invalid');
+    expect(() => normalizeWudSnapshot(sample)).toThrow('invalid');
   });
 
   it('removes trailing slashes from a WUD URL while preserving its prefix', () => {

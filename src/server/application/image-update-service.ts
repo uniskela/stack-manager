@@ -2,11 +2,11 @@ import {
   discoverWudMappings,
   inspectStackImages,
   matchImageUpdates,
-  type StackImageUpdate,
   type WudBinding,
   type WudMappingSelection,
   type WudMappingSaveResult,
 } from '@/shared/image-updates';
+import { matchableWudObservations } from '@/shared/wud-snapshot';
 import type { Clock } from '@/server/domain/clock';
 import { ConflictError, isAppError, NotFoundError, ValidationError } from '@/server/domain/errors';
 import type { Job } from '@/server/domain/job';
@@ -20,6 +20,7 @@ import type { StackRepository, WorkspaceRepository } from './ports';
 import { readConcurrently } from './read-concurrently';
 import type { SourceService } from './source-service';
 import type { WudConnection, WudRepository } from './wud-ports';
+import { summarizeWudInventory, summarizeWudSnapshot, type WudStackInventory } from './wud-reconciliation';
 
 export const WUD_REFRESH_JOB = 'wud_refresh';
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
@@ -34,14 +35,6 @@ const connectionView = (connection: WudConnection) => ({
 
 const bindingView = (binding: WudBinding | null) =>
   binding && { watcher: binding.watcher, project: binding.project };
-
-interface StackInventory {
-  stackId: string;
-  stackName: string;
-  binding: WudBinding | null;
-  sourceStatus: 'ready' | 'unavailable' | 'invalid';
-  images: StackImageUpdate[];
-}
 
 export class ImageUpdateService {
   #timer: ReturnType<typeof setInterval> | null = null;
@@ -212,8 +205,23 @@ export class ImageUpdateService {
   }
 
   async discoverMappings(workspaceId: string, choiceStackId?: string) {
-    const { inputs, bindings, connection, now } = await this.#mappingSources(workspaceId);
-    return discoverWudMappings(inputs, bindings, connection.observations, now, choiceStackId);
+    const { inputs, sources, bindings, stacks, connection, now } = await this.#mappingSources(workspaceId);
+    const observations = matchableWudObservations(connection.observations);
+    const discovery = discoverWudMappings(inputs, bindings, observations, now, choiceStackId);
+    const sourcesByStack = new Map(sources.map(({ stack, file }) => [stack.id, file]));
+    for (const row of discovery.unmatchedStacks) {
+      const file = sourcesByStack.get(row.stackId);
+      if (!file) row.issue = 'source_unavailable';
+      else if (!file.images) row.issue = 'source_invalid';
+      if (row.stackId === choiceStackId) discovery.choiceIssue = row.issue;
+    }
+    if (choiceStackId) {
+      if (!stacks.some(({ id }) => id === choiceStackId)) throw new NotFoundError('Stack not found.');
+      return { ...discovery, linked: null };
+    }
+    const inventory = await this.#boundInventory(stacks, bindings, connection, observations);
+    const attention = inventory.filter((stack) => this.#mappingNeedsAttention(stack)).length;
+    return { ...discovery, linked: { checked: inventory.length, attention } };
   }
 
   async saveDiscoveredMappings(
@@ -227,7 +235,7 @@ export class ImageUpdateService {
     const { suggestions, choices } = discoverWudMappings(
       inputs,
       bindings,
-      connection.observations,
+      matchableWudObservations(connection.observations),
       now,
       choiceStackId,
     );
@@ -283,7 +291,7 @@ export class ImageUpdateService {
       stackName: stack.name,
       images: file?.images ?? [],
     }));
-    return { inputs, sources, bindings, connection, now };
+    return { inputs, sources, bindings, stacks, connection, now };
   }
 
   async queue(workspaceId: string) {
@@ -293,25 +301,17 @@ export class ImageUpdateService {
       this.repo.bindings(workspaceId),
       this.stacks.list(workspaceId),
     ]);
-    const byStackId = new Map(bindings.map((binding) => [binding.stackId, binding]));
-    const bound = connection ? stacks.filter((stack) => byStackId.has(stack.id)) : [];
-    const inventory = await readConcurrently(bound, 8, (stack) => {
-      const binding = byStackId.get(stack.id) ?? null;
-      return this.#inventory(stack, binding, connection).catch((): StackInventory => ({
-        stackId: stack.id,
-        stackName: stack.name,
-        binding: bindingView(binding),
-        sourceStatus: 'unavailable',
-        images: [],
-      }));
-    });
+    const observations = connection ? matchableWudObservations(connection.observations) : [];
+    const inventory = connection
+      ? await this.#boundInventory(stacks, bindings, connection, observations)
+      : [];
     const inventoryByStack = new Map(inventory.map((entry) => [entry.stackId, entry]));
     const allStacks = stacks.map(({ id, name }) => ({ id, name }));
     const needsSetup = allStacks.flatMap((stack) => {
       const entry = inventoryByStack.get(stack.id);
       const unmatched =
         entry?.images.filter((image) => image.status === 'unmatched').map((image) => image.name) ?? [];
-      if (entry?.sourceStatus === 'ready' && !unmatched.length) return [];
+      if (entry && !this.#mappingNeedsAttention(entry)) return [];
       const sourceIssue = entry && entry.sourceStatus !== 'ready' ? entry.sourceStatus : null;
       return [{ ...stack, unmatched, sourceIssue }];
     });
@@ -320,28 +320,52 @@ export class ImageUpdateService {
       inventory,
       allStacks,
       needsSetup,
-      unboundCount: stacks.length - bound.length,
+      unboundCount: stacks.length - inventory.length,
+      counts: summarizeWudInventory(inventory),
+      observationReport: connection ? summarizeWudSnapshot(connection.observations, inventory) : null,
     };
+  }
+
+  #mappingNeedsAttention(stack: WudStackInventory) {
+    return stack.sourceStatus !== 'ready' || stack.images.some(({ status }) => status === 'unmatched');
+  }
+
+  #boundInventory(
+    stacks: Stack[],
+    bindings: Awaited<ReturnType<WudRepository['bindings']>>,
+    connection: WudConnection,
+    observations: ReturnType<typeof matchableWudObservations>,
+  ) {
+    const byStackId = new Map(bindings.map((binding) => [binding.stackId, binding]));
+    return readConcurrently(
+      stacks.filter(({ id }) => byStackId.has(id)),
+      8,
+      (stack) => {
+        const binding = byStackId.get(stack.id) ?? null;
+        return this.#inventory(stack, binding, connection, observations).catch((): WudStackInventory => ({
+          stackId: stack.id,
+          stackName: stack.name,
+          binding: bindingView(binding),
+          sourceStatus: 'unavailable',
+          images: [],
+        }));
+      },
+    );
   }
 
   async #inventory(
     stack: Stack,
     binding: WudBinding | null,
     connection: WudConnection | null,
-  ): Promise<StackInventory> {
+    observations = connection ? matchableWudObservations(connection.observations) : [],
+  ): Promise<WudStackInventory> {
     const file = await this.#readImages(stack);
     const parsedStatus = file?.images ? 'ready' : 'invalid';
     const sourceStatus = file ? parsedStatus : 'unavailable';
     const now = this.clock.now();
     const activeBinding = connection ? binding : null;
     const images = file?.images
-      ? matchImageUpdates(
-          file.images,
-          activeBinding,
-          connection?.observations ?? [],
-          now,
-          isStaleSnapshot(connection, now),
-        )
+      ? matchImageUpdates(file.images, activeBinding, observations, now, isStaleSnapshot(connection, now))
       : [];
     return { stackId: stack.id, stackName: stack.name, binding: bindingView(binding), sourceStatus, images };
   }
