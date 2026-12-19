@@ -1,6 +1,12 @@
 import { and, eq, isNull, lte, ne } from 'drizzle-orm';
 import type { WudBinding } from '@/shared/image-updates';
-import type { WudConnection, WudMappingSource, WudRepository } from '@/server/application/wud-ports';
+import type { WudSnapshot } from '@/shared/wud-snapshot';
+import type {
+  NewWudConnection,
+  WudConnection,
+  WudMappingSource,
+  WudRepository,
+} from '@/server/application/wud-ports';
 import type { CredentialRecord } from '@/server/domain/credential';
 import { ConflictError } from '@/server/domain/errors';
 import {
@@ -14,13 +20,38 @@ import type { SqliteDb } from './database';
 
 const changed = () => new ConflictError('The WUD connection changed. Reload and try again.');
 
+function snapshotColumns(snapshot: WudSnapshot, revision: string, at: Date) {
+  const observations = [];
+  const partial = [];
+  for (const row of snapshot.rows) {
+    if ('observation' in row) observations.push(row.observation);
+    else partial.push(row);
+  }
+  // Older binaries keep using the accepted observations array during rollback.
+  return { observations, observationIntake: { revision, readAt: at.getTime(), partial } };
+}
+
 export class SqliteWudRepository implements WudRepository {
   constructor(private readonly db: SqliteDb) {}
 
-  async connection(workspaceId: string) {
-    return (
-      this.db.select().from(wudConnections).where(eq(wudConnections.workspaceId, workspaceId)).get() ?? null
-    );
+  async connection(workspaceId: string): Promise<WudConnection | null> {
+    const record = this.db
+      .select()
+      .from(wudConnections)
+      .where(eq(wudConnections.workspaceId, workspaceId))
+      .get();
+    if (!record) return null;
+    const { observationIntake, observations, ...connection } = record;
+    // An older binary can refresh or replace the connection without updating intake metadata.
+    const complete =
+      observationIntake?.revision === connection.revision &&
+      observationIntake.readAt === connection.lastSuccessAt.getTime();
+    return {
+      ...connection,
+      observations: complete
+        ? { rows: [...observations.map((observation) => ({ observation })), ...observationIntake.partial] }
+        : observations,
+    };
   }
 
   async dueConnections(before: Date) {
@@ -32,7 +63,7 @@ export class SqliteWudRepository implements WudRepository {
   }
 
   async saveConnection(
-    connection: WudConnection,
+    connection: NewWudConnection,
     credential: CredentialRecord,
     expectedRevision: string | null,
   ) {
@@ -44,11 +75,15 @@ export class SqliteWudRepository implements WudRepository {
         .get();
       if ((current?.revision ?? null) !== expectedRevision) throw changed();
       tx.insert(providerCredentials).values(credential).run();
+      const record = {
+        ...connection,
+        ...snapshotColumns(connection.observations, connection.revision, connection.lastSuccessAt),
+      };
       if (!current) {
-        tx.insert(wudConnections).values(connection).run();
+        tx.insert(wudConnections).values(record).run();
       } else {
         tx.update(wudConnections)
-          .set(connection)
+          .set(record)
           .where(eq(wudConnections.workspaceId, current.workspaceId))
           .run();
         tx.delete(providerCredentials).where(eq(providerCredentials.id, current.credentialId)).run();
@@ -79,7 +114,12 @@ export class SqliteWudRepository implements WudRepository {
       .update(wudConnections)
       .set(
         'observations' in result
-          ? { observations: result.observations, lastSuccessAt: at, lastAttemptAt: at, lastError: null }
+          ? {
+              ...snapshotColumns(result.observations, revision, at),
+              lastSuccessAt: at,
+              lastAttemptAt: at,
+              lastError: null,
+            }
           : { lastAttemptAt: at, lastError: result.error },
       )
       .where(

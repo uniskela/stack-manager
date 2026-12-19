@@ -9,12 +9,26 @@ export type WudMappingCandidate = WudBinding & { matchedServices: string[] };
 
 type WudMappingStack = { stackId: string; stackName: string };
 
+export type WudMappingIssue =
+  | 'source_unavailable'
+  | 'source_invalid'
+  | 'already_linked'
+  | 'observation_identity_missing'
+  | 'no_supported_services'
+  | 'no_matching_service'
+  | 'deployed_image_differs'
+  | 'observation_unusable'
+  | 'competing_project';
+
 export interface WudMappingDiscovery {
   suggestions: Array<WudMappingStack & WudMappingCandidate>;
   ambiguousCount: number;
   ambiguousStacks: WudMappingStack[];
   choices: WudMappingCandidate[];
+  withheld: Array<WudBinding & { issue: WudMappingIssue }>;
   unmatchedCount: number;
+  unmatchedStacks: Array<WudMappingStack & { issue: WudMappingIssue }>;
+  choiceIssue: WudMappingIssue | null;
 }
 
 export interface WudMappingSaveResult {
@@ -33,6 +47,9 @@ export interface WudObservation extends WudBinding {
   changelogUrl?: string;
   digestOnly: boolean;
 }
+
+export type WudServiceEvidence =
+  WudObservation | (WudBinding & { service: string; repository?: string; unusable: true });
 
 interface StackImage {
   name: string;
@@ -63,6 +80,7 @@ export interface StackImageUpdate {
   candidateTag: string | null;
   changelogUrl?: string;
   scanTimeUnavailable?: true;
+  notNewer?: true;
 }
 
 const WATCH_LABELS = ['wud.watch', 'getwud.app/watch', 'wud/watch', 'wud.getwud.io/watch'];
@@ -202,7 +220,7 @@ export function inspectStackImages(text: string): StackImage[] | null {
 
 type ImageUpdateResult = Pick<
   StackImageUpdate,
-  'status' | 'candidateTag' | 'changelogUrl' | 'scanTimeUnavailable'
+  'status' | 'candidateTag' | 'changelogUrl' | 'scanTimeUnavailable' | 'notNewer'
 >;
 
 function result(status: ImageUpdateStatus, candidateTag: string | null = null) {
@@ -212,7 +230,7 @@ function result(status: ImageUpdateStatus, candidateTag: string | null = null) {
 function statusFor(
   image: StackImage,
   bound: boolean,
-  matches: WudObservation[],
+  matches: WudServiceEvidence[],
   now: Date,
   staleSnapshot: boolean,
 ): ImageUpdateResult {
@@ -224,7 +242,9 @@ function statusFor(
   return statusForMatches(ref, matches, now);
 }
 
-function statusForMatches(ref: ImageReference, matches: WudObservation[], now: Date): ImageUpdateResult {
+function statusForMatches(ref: ImageReference, evidence: WudServiceEvidence[], now: Date): ImageUpdateResult {
+  const matches = evidence.filter((row): row is WudObservation => !('unusable' in row));
+  if (matches.length !== evidence.length) return result('error');
   if (!matches.length) return result('unmatched');
   if (matches.some((row) => row.failed)) return result('error');
   if (matches.some((row) => isStale(row, now))) return result('stale');
@@ -248,7 +268,7 @@ function statusForMatches(ref: ImageReference, matches: WudObservation[], now: D
   // WUD may treat LinuxServer `-lsN` pins as prereleases and suggest a truncated
   // tag such as `3.1.0` over `3.1.0.5799-ls170`. Drop those false positives.
   if (ref.tag && isNewerImageTag(first.candidateTag, ref.tag) === false) {
-    return { ...result('current'), ...scanTime };
+    return { ...result('current'), ...scanTime, notNewer: true };
   }
   if (ref.digest || !ref.explicitTag) return result('unsupported', first.candidateTag);
   const changelogUrl = first.changelogUrl;
@@ -278,100 +298,138 @@ const bindingKey = ({ watcher, project }: WudBinding) => watcher + ':' + project
 export function discoverWudMappings(
   stacks: ReadonlyArray<WudMappingStack & { images: readonly StackImage[] }>,
   claimed: readonly WudBinding[],
-  observations: readonly WudObservation[],
+  observations: readonly WudServiceEvidence[],
   now: Date,
   choiceStackId?: string,
 ): WudMappingDiscovery {
   const matchesByProject = new Map<string, number>();
-  const matchesByStack = [];
-  let choices: WudMappingCandidate[] = [];
-  for (const { stackId, stackName, candidates } of wudMappingCandidates(stacks, claimed, observations, now)) {
-    for (const candidate of candidates) {
+  const matchesByStack = Array.from(wudMappingCandidates(stacks, claimed, observations, now));
+  for (const match of matchesByStack) {
+    for (const candidate of match.plausible) {
       const key = bindingKey(candidate);
       matchesByProject.set(key, (matchesByProject.get(key) ?? 0) + 1);
     }
-    if (stackId === choiceStackId) choices = candidates;
-    matchesByStack.push({ stackId, stackName, first: candidates[0], count: candidates.length });
   }
 
   const suggestions: WudMappingDiscovery['suggestions'] = [];
   const ambiguousStacks: WudMappingStack[] = [];
-  let unmatchedCount = 0;
-  for (const { stackId, stackName, first, count } of matchesByStack) {
-    if (!first) unmatchedCount++;
-    else if (count === 1 && matchesByProject.get(bindingKey(first)) === 1) {
+  const unmatchedStacks: WudMappingDiscovery['unmatchedStacks'] = [];
+  for (const { stackId, stackName, candidates, plausible, issue } of matchesByStack) {
+    const first = candidates[0];
+    if (!first) {
+      unmatchedStacks.push({ stackId, stackName, issue });
+    } else if (
+      candidates.length === 1 &&
+      plausible.length === 1 &&
+      matchesByProject.get(bindingKey(first)) === 1
+    ) {
       suggestions.push({ stackId, stackName, ...first });
     } else {
       ambiguousStacks.push({ stackId, stackName });
     }
   }
+  const selected = matchesByStack.find(({ stackId }) => stackId === choiceStackId);
+  const ambiguousChoice = ambiguousStacks.some(({ stackId }) => stackId === choiceStackId);
+  let choiceIssue = unmatchedStacks.find(({ stackId }) => stackId === choiceStackId)?.issue ?? null;
+  if (ambiguousChoice && selected && selected.plausible.length > selected.candidates.length) {
+    choiceIssue = 'competing_project';
+  }
   return {
     suggestions,
     ambiguousStacks,
     ambiguousCount: ambiguousStacks.length,
-    choices: ambiguousStacks.some(({ stackId }) => stackId === choiceStackId) ? choices : [],
-    unmatchedCount,
+    choices: ambiguousChoice ? (selected?.candidates ?? []) : [],
+    withheld: selected?.withheld ?? [],
+    unmatchedCount: unmatchedStacks.length,
+    unmatchedStacks,
+    choiceIssue,
   };
 }
 
-function* wudMappingCandidates(
-  stacks: ReadonlyArray<WudMappingStack & { images: readonly StackImage[] }>,
-  claimed: readonly WudBinding[],
-  observations: readonly WudObservation[],
-  now: Date,
-) {
-  const reserved = new Set(claimed.map(bindingKey));
-  const projects = new Map<string, { binding: WudBinding; services: Map<string, WudObservation[]> }>();
+function indexWudProjects(observations: readonly WudServiceEvidence[]) {
+  const projects = new Map<string, { binding: WudBinding; services: Map<string, WudServiceEvidence[]> }>();
   for (const row of observations) {
     const key = bindingKey(row);
-    if (reserved.has(key)) continue;
     const project = projects.get(key) ?? {
       binding: { watcher: row.watcher, project: row.project },
-      services: new Map<string, WudObservation[]>(),
+      services: new Map<string, WudServiceEvidence[]>(),
     };
     const replicas = project.services.get(row.service) ?? [];
     replicas.push(row);
     project.services.set(row.service, replicas);
     projects.set(key, project);
   }
+  return projects;
+}
 
+function* wudMappingCandidates(
+  stacks: ReadonlyArray<WudMappingStack & { images: readonly StackImage[] }>,
+  claimed: readonly WudBinding[],
+  observations: readonly WudServiceEvidence[],
+  now: Date,
+) {
+  const reserved = new Set(claimed.map(bindingKey));
+  const projects = indexWudProjects(observations);
   for (const { stackId, stackName, images } of stacks) {
     const services = images.flatMap((image) => {
       const ref = image.editable && !image.excluded && image.image ? imageReference(image.image) : null;
       return ref ? [{ name: image.name, ref }] : [];
     });
     const candidates: WudMappingCandidate[] = [];
+    const plausible: WudBinding[] = [];
+    const withheld: WudMappingDiscovery['withheld'] = [];
     for (const { binding, services: deployed } of projects.values()) {
-      const matchedServices = matchingServices(services, deployed, now);
-      if (matchedServices.length) candidates.push({ ...binding, matchedServices });
+      const evidence = matchingServices(services, deployed, now);
+      if (!evidence.hasIdentity) continue;
+      if (reserved.has(bindingKey(binding))) {
+        withheld.push({ ...binding, issue: 'already_linked' });
+        continue;
+      }
+      plausible.push(binding);
+      if (evidence.issue) withheld.push({ ...binding, issue: evidence.issue });
+      else if (evidence.matched.length) candidates.push({ ...binding, matchedServices: evidence.matched });
     }
-    yield { stackId, stackName, candidates };
+    const issue: WudMappingIssue =
+      (['observation_unusable', 'deployed_image_differs', 'already_linked'] as const).find((reason) =>
+        withheld.some((target) => target.issue === reason),
+      ) ?? (services.length ? 'no_matching_service' : 'no_supported_services');
+    yield { stackId, stackName, candidates, plausible, withheld, issue };
   }
 }
 
 function matchingServices(
   services: readonly { name: string; ref: ImageReference }[],
-  deployed: Map<string, WudObservation[]>,
+  deployed: Map<string, WudServiceEvidence[]>,
   now: Date,
-): string[] {
-  const matches: string[] = [];
+) {
+  const matched: string[] = [];
+  let hasIdentity = false;
+  let unusable = false;
+  let drifted = false;
   for (const { name, ref } of services) {
     const replicas = deployed.get(name);
     if (!replicas) continue;
-    if (replicas.some((row) => row.failed || isStale(row, now) || !matchesInstalled(row, ref))) return [];
-    matches.push(name);
+    hasIdentity ||= replicas.some((row) => row.repository === ref.repository);
+    const usable = replicas.filter((row): row is WudObservation => !('unusable' in row));
+    if (usable.length !== replicas.length || usable.some((row) => row.failed || isStale(row, now))) {
+      unusable = true;
+    } else if (usable.some((row) => !matchesInstalled(row, ref))) drifted = true;
+    else matched.push(name);
   }
-  return matches;
+  let issue: WudMappingIssue | null = null;
+  if (unusable) issue = 'observation_unusable';
+  else if (drifted) issue = 'deployed_image_differs';
+  return { hasIdentity, matched, issue };
 }
 
 export function matchImageUpdates(
   images: StackImage[],
   binding: WudBinding | null,
-  observations: WudObservation[],
+  observations: WudServiceEvidence[],
   now: Date,
   staleSnapshot: boolean,
 ): StackImageUpdate[] {
-  const byService = new Map<string, WudObservation[]>();
+  const byService = new Map<string, WudServiceEvidence[]>();
   for (const row of observations) {
     if (row.watcher !== binding?.watcher || row.project !== binding.project) continue;
     const rows = byService.get(row.service) ?? [];

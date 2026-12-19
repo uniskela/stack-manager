@@ -30,7 +30,7 @@ describe('WUD mapping discovery', () => {
     const matches = discoverWudMappings(
       [stack],
       [],
-      [observation, { ...observation, watcher: 'other', installedTag: '1.25' }],
+      [observation, { ...observation, watcher: 'other', service: 'other-service' }],
       now,
     );
     expect(matches).toMatchObject({
@@ -48,6 +48,23 @@ describe('WUD mapping discovery', () => {
     });
   });
 
+  it('withholds a unique suggestion when a better-covered project has a drifted service', () => {
+    const worker = { ...service, name: 'worker' };
+    const observations = [
+      observation,
+      { ...observation, service: 'worker', installedTag: '1.25' },
+      { ...observation, watcher: 'other' },
+    ];
+    expect(
+      discoverWudMappings([{ ...stack, images: [service, worker] }], [], observations, now, stack.stackId),
+    ).toMatchObject({
+      suggestions: [],
+      ambiguousCount: 1,
+      choiceIssue: 'competing_project',
+      choices: [{ watcher: 'other', project: 'wiki', matchedServices: ['web'] }],
+    });
+  });
+
   it('lists ambiguous stacks without suggesting a shared project automatically', () => {
     const copy = { ...stack, stackId: 'copy', stackName: 'Copy' };
     expect(discoverWudMappings([stack, copy], [], [observation], now)).toMatchObject({
@@ -59,6 +76,20 @@ describe('WUD mapping discovery', () => {
       ],
       choices: [],
     });
+  });
+
+  it('keeps each withheld target visible and explains the same primary issue in either watcher order', () => {
+    const deployed = [{ ...observation, watcher: 'drifted', installedTag: '1.25' }, observation];
+    for (const observations of [deployed, [...deployed].reverse()]) {
+      const result = discoverWudMappings([stack], [binding], observations, now, stack.stackId);
+      expect(result).toMatchObject({ suggestions: [], choices: [], choiceIssue: 'deployed_image_differs' });
+      expect(result.withheld).toEqual(
+        expect.arrayContaining([
+          { watcher: 'drifted', project: 'wiki', issue: 'deployed_image_differs' },
+          { ...binding, issue: 'already_linked' },
+        ]),
+      );
+    }
   });
 
   it('returns compatible project choices for the requested ambiguous stack', () => {

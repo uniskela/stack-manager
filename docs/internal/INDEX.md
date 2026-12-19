@@ -28,6 +28,7 @@ are listed in [manifest.json](../manifest.json) (see [docs-sync](../../.github/d
 | [ARCHITECTURE.md](../public/ARCHITECTURE.md) | Modular monolith, providers, request flows |
 | [PRIOR_ART.md](PRIOR_ART.md) | Portainer, Komodo, Arcane, Dockge, stackwise, etc. |
 | [plans/MVP_PLAN.md](../public/plans/MVP_PLAN.md) | Published roadmap: PR #2–#8 sequence |
+| [plans/wud-automatic-reconciliation.md](plans/wud-automatic-reconciliation.md) | WUD identity, Swarm compatibility and report-only reconciliation design |
 | [plans/UI_UX_PLAN.md](plans/UI_UX_PLAN.md) | UI/UX review of PR #2 and phased improvement plan |
 | [plans/2026-09-30-dashboard-stacks-settings-design.md](plans/2026-09-30-dashboard-stacks-settings-design.md) | Dashboard home, organised stacks, settings split (slice A) |
 | [plans/2026-09-30-dashboard-stacks-settings-implementation.md](plans/2026-09-30-dashboard-stacks-settings-implementation.md) | Implementation plan for slice A (nav, dashboard, stacks, settings, account) |

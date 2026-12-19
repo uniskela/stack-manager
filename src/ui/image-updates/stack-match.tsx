@@ -21,7 +21,9 @@ export function StackWudMatch({
           </p>
           <WudMappingDiscovery workspaceId={workspaceId} stackId={stackId} labelledBy="wud-mapping" />
           <p>
-            <Link href={`/w/${workspaceId}/stacks/image-updates#wud-matches`}>Match all stacks</Link>
+            <Link href={`/w/${workspaceId}/stacks/image-updates?view=setup#wud-matches`}>
+              Match all stacks
+            </Link>
           </p>
         </>
       )}

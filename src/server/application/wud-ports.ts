@@ -1,4 +1,5 @@
-import type { WudBinding, WudObservation } from '@/shared/image-updates';
+import type { WudBinding } from '@/shared/image-updates';
+import type { StoredWudSnapshot, WudSnapshot } from '@/shared/wud-snapshot';
 import type { CredentialRecord } from '@/server/domain/credential';
 import type { Stack } from '@/server/domain/stack';
 
@@ -7,11 +8,13 @@ export interface WudConnection {
   revision: string;
   baseUrl: string;
   credentialId: string;
-  observations: WudObservation[];
+  observations: StoredWudSnapshot;
   lastSuccessAt: Date;
   lastAttemptAt: Date;
   lastError: 'auth' | 'unavailable' | null;
 }
+
+export type NewWudConnection = Omit<WudConnection, 'observations'> & { observations: WudSnapshot };
 
 export type WudStackBinding = WudBinding & { stackId: string; workspaceId: string };
 
@@ -23,7 +26,7 @@ export interface WudRepository {
   connection(workspaceId: string): Promise<WudConnection | null>;
   dueConnections(before: Date): Promise<Array<Pick<WudConnection, 'workspaceId' | 'revision'>>>;
   saveConnection(
-    connection: WudConnection,
+    connection: NewWudConnection,
     credential: CredentialRecord,
     expectedRevision: string | null,
   ): Promise<void>;
@@ -32,7 +35,7 @@ export interface WudRepository {
     workspaceId: string,
     revision: string,
     at: Date,
-    result: { observations: WudObservation[] } | { error: NonNullable<WudConnection['lastError']> },
+    result: { observations: WudSnapshot } | { error: NonNullable<WudConnection['lastError']> },
   ): Promise<boolean>;
   bindings(workspaceId: string): Promise<WudStackBinding[]>;
   setBinding(workspaceId: string, stackId: string, binding: WudBinding | null): Promise<void>;

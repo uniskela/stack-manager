@@ -5,6 +5,7 @@ import {
   isImageTag,
   type WudObservation,
 } from '@/shared/image-updates';
+import type { WudIntakeIssue, WudSnapshot, WudSnapshotRow } from '@/shared/wud-snapshot';
 import { AppError, ValidationError } from '@/server/domain/errors';
 import { safeChangelogUrl } from '@/server/providers/changelog/reader';
 import { readHttps } from '@/server/security/https-read';
@@ -13,18 +14,29 @@ import type { Resolver } from '@/server/security/network-policy';
 export const WUD_IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 export const WUD_TOKEN = /^[\x21-\x7e]{1,4096}$/;
 
-const observation = z.object({
-  watcher: z.string().regex(WUD_IDENTIFIER),
-  labels: z.object({
-    'com.docker.compose.project': z.string().regex(WUD_IDENTIFIER),
-    'com.docker.compose.service': z.string().regex(WUD_IDENTIFIER),
-  }),
-  image: z.object({
-    registry: z.object({ url: z.string().max(512) }),
-    name: z.string().max(255),
-    tag: z.object({ value: z.string().refine(isImageTag) }),
-    digest: z.object({ repo: z.string().nullable().optional() }).nullish(),
-  }),
+const identifier = z.string().regex(WUD_IDENTIFIER);
+const rowSchema = z.object({
+  watcher: z.unknown().optional(),
+  labels: z.unknown().optional(),
+  image: z.unknown().optional(),
+  updateAvailable: z.unknown().optional(),
+  updateKind: z.object({ kind: z.unknown() }).optional().catch(undefined),
+});
+const labelFields = z.object({
+  'com.docker.compose.project': z.unknown().optional(),
+  'com.docker.compose.service': z.unknown().optional(),
+  'com.docker.stack.namespace': z.unknown().optional(),
+  'com.docker.swarm.service.name': z.unknown().optional(),
+});
+const imageSchema = z.object({
+  registry: z.object({ url: z.string().max(512) }),
+  name: z.string().max(255),
+  tag: z.unknown().optional(),
+  digest: z.unknown().optional(),
+});
+const installedTag = z.object({ value: z.string().refine(isImageTag) });
+const installedDigest = z.object({ repo: z.string().nullable().optional() }).nullish();
+const updateSchema = z.object({
   checkedAt: z.string().max(64).nullish(),
   updateAvailable: z.boolean(),
   updateKind: z.object({ kind: z.string().max(16) }).nullish(),
@@ -45,35 +57,89 @@ function registryHost(raw: string): string | null {
   }
 }
 
-export function normalizeWudObservations(raw: unknown): WudObservation[] {
+function normalizeImage(raw: unknown) {
+  const parsed = imageSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const image = parsed.data;
+  const host = registryHost(image.registry.url);
+  const repository = host && canonicalImageRepository(host, image.name);
+  if (!repository) return undefined;
+  const tag = installedTag.safeParse(image.tag).data?.value ?? null;
+  const digestResult = installedDigest.safeParse(image.digest);
+  const digest = digestResult.data?.repo;
+  return {
+    evidence: {
+      repository,
+      installedTag: tag,
+      installedDigest: digest && isImageDigest(digest) ? digest : null,
+    },
+    tag: digestResult.success ? tag : null,
+  };
+}
+
+function observationLabels(raw: unknown) {
+  const labels = labelFields.safeParse(raw).data;
+  const rawProject = labels?.['com.docker.compose.project'];
+  const rawService = labels?.['com.docker.compose.service'];
+  const project = identifier.safeParse(rawProject).data;
+  const service = identifier.safeParse(rawService).data;
+  const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
+  const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
+  const missingCompose = rawProject == null || rawService == null;
+  return {
+    compose: project && service ? { project, service } : undefined,
+    swarm: namespace && serviceName ? { namespace, serviceName } : undefined,
+    composeIssue: missingCompose
+      ? ('missing_compose_identity' as const)
+      : ('invalid_compose_identity' as const),
+  };
+}
+
+function normalizeObservation(entry: unknown): WudSnapshotRow {
+  const raw = rowSchema.safeParse(entry);
+  if (!raw.success) return { issues: ['invalid_row'], available: null, digestOnly: false };
+  const { compose, swarm, composeIssue } = observationLabels(raw.data.labels);
+  const watcher = identifier.safeParse(raw.data.watcher).data;
+  const image = normalizeImage(raw.data.image);
+  const update = updateSchema.safeParse(entry).data;
+  const updateAvailable = z.boolean().safeParse(raw.data.updateAvailable).data;
+  const digestOnly = raw.data.updateKind?.kind === 'digest';
+  if (!watcher || !compose || !image?.tag || !update) {
+    const issues: WudIntakeIssue[] = [];
+    if (!watcher) issues.push('invalid_watcher');
+    if (!compose) issues.push(composeIssue);
+    if (!image?.tag) issues.push('unsupported_image');
+    if (!update) issues.push('invalid_update_result');
+    return {
+      issues,
+      available: updateAvailable ?? null,
+      digestOnly,
+      watcher,
+      compose,
+      swarm,
+      image: image?.evidence,
+    };
+  }
+  const checkedAt = Date.parse(update.checkedAt ?? '');
+  const changelogUrl = update.result?.changelogUrl && safeChangelogUrl(update.result.changelogUrl);
+  const observation: WudObservation = {
+    watcher,
+    ...compose,
+    ...image.evidence,
+    installedTag: image.tag,
+    checkedAt: Number.isFinite(checkedAt) ? new Date(checkedAt).toISOString() : null,
+    available: update.updateAvailable,
+    candidateTag: update.result?.tag ?? null,
+    ...(changelogUrl ? { changelogUrl } : {}),
+    digestOnly: update.updateKind?.kind === 'digest',
+    failed: update.error !== undefined && update.error !== null,
+  };
+  return { observation };
+}
+
+export function normalizeWudSnapshot(raw: unknown): WudSnapshot {
   if (!Array.isArray(raw) || raw.length > 10_000) throw new Error('WUD returned an invalid snapshot');
-  return raw.flatMap((entry) => {
-    const candidate = observation.safeParse(entry);
-    if (!candidate.success) return [];
-    const row = candidate.data;
-    const host = registryHost(row.image.registry.url);
-    const repository = host && canonicalImageRepository(host, row.image.name);
-    if (!repository) return [];
-    const digest = row.image.digest?.repo;
-    const checkedAt = Date.parse(row.checkedAt ?? '');
-    const changelogUrl = row.result?.changelogUrl && safeChangelogUrl(row.result.changelogUrl);
-    return [
-      {
-        watcher: row.watcher,
-        project: row.labels['com.docker.compose.project'],
-        service: row.labels['com.docker.compose.service'],
-        repository,
-        installedTag: row.image.tag.value,
-        installedDigest: digest && isImageDigest(digest) ? digest : null,
-        checkedAt: Number.isFinite(checkedAt) ? new Date(checkedAt).toISOString() : null,
-        available: row.updateAvailable,
-        candidateTag: row.result?.tag ?? null,
-        ...(changelogUrl ? { changelogUrl } : {}),
-        digestOnly: row.updateKind?.kind === 'digest',
-        failed: row.error !== undefined && row.error !== null,
-      },
-    ];
-  });
+  return { rows: raw.map(normalizeObservation) };
 }
 
 export function wudBaseUrl(raw: string): string {
@@ -95,7 +161,7 @@ export function wudBaseUrl(raw: string): string {
 export class WudClient {
   constructor(private readonly options: { allowPrivateNetworks: boolean; resolver?: Resolver }) {}
 
-  async read(baseUrl: string, token: string, signal?: AbortSignal): Promise<WudObservation[]> {
+  async read(baseUrl: string, token: string, signal?: AbortSignal): Promise<WudSnapshot> {
     const url = new URL(wudBaseUrl(baseUrl) + '/api/containers');
     if (!WUD_TOKEN.test(token)) throw new ValidationError('Invalid WUD token.');
     const timeout = AbortSignal.timeout(10_000);
@@ -109,7 +175,7 @@ export class WudClient {
       if (status === 401 || status === 403)
         throw new AppError(502, 'wud_auth_failed', 'WUD refused the read token.');
       if (status !== 200) throw new Error('Unexpected response');
-      return normalizeWudObservations(JSON.parse(body.toString('utf8')));
+      return normalizeWudSnapshot(JSON.parse(body.toString('utf8')));
     } catch (error) {
       if (error instanceof AppError && error.code === 'wud_auth_failed') throw error;
       throw new AppError(

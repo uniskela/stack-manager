@@ -59,7 +59,12 @@ export default async function ImageUpdateSetupPage({
         {connection ? (
           <StackWudMatch workspaceId={workspaceId} stackId={stackId} binding={binding} />
         ) : (
-          <p>Connect WUD above to find a match for this stack.</p>
+          <div className="stack">
+            <p>Connect WUD above to find a match for this stack.</p>
+            <p>
+              <Link href={`${workspace}/stacks/image-updates?view=setup#wud-matches`}>Match all stacks</Link>
+            </p>
+          </div>
         )}
       </Section>
       <Section id="update-destination" title="3. Review updates">

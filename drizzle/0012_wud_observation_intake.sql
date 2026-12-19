@@ -1,0 +1,1 @@
+ALTER TABLE `wud_connections` ADD `observation_intake` text;

@@ -275,15 +275,12 @@ async function DashboardImageUpdates({ workspaceId }: Readonly<{ workspaceId: st
         <Link href={`${base}/settings/wud`}>Connect WUD</Link> to see available image tags.
       </p>
     );
-  const count = queue.inventory.reduce(
-    (sum, stack) => sum + stack.images.filter((image) => image.status === 'available').length,
-    0,
-  );
+  const count = queue.counts.suggestions;
   return (
     <p>
-      {count} {count === 1 ? 'update' : 'updates'} available ·{' '}
+      {count} {count === 1 ? 'Git tag suggestion' : 'Git tag suggestions'} ·{' '}
       <Link href={`${base}/stacks/image-updates?view=setup`}>
-        {queue.needsSetup.length} {queue.needsSetup.length === 1 ? 'stack needs' : 'stacks need'} setup
+        {queue.needsSetup.length} {queue.needsSetup.length === 1 ? 'stack needs' : 'stacks need'} attention
       </Link>
     </p>
   );
