@@ -313,9 +313,7 @@ export function discoverWudMappings(
     }
     if (match.stackId === choiceStackId) {
       choices = match.candidates;
-      withheld = match.plausible.flatMap(({ watcher, project, issue }) =>
-        issue ? [{ watcher, project, issue }] : [],
-      );
+      withheld = match.withheld;
     }
     matchesByStack.push(match);
   }
@@ -379,20 +377,24 @@ function* wudMappingCandidates(
       return ref ? [{ name: image.name, ref }] : [];
     });
     const candidates: WudMappingCandidate[] = [];
-    const plausible: Array<WudBinding & { issue: WudMappingIssue | null }> = [];
-    let issue: WudMappingIssue = services.length ? 'no_matching_service' : 'no_supported_services';
+    const plausible: WudBinding[] = [];
+    const withheld: WudMappingDiscovery['withheld'] = [];
     for (const { binding, services: deployed } of projects.values()) {
       const evidence = matchingServices(services, deployed, now);
       if (!evidence.hasIdentity) continue;
       if (reserved.has(bindingKey(binding))) {
-        issue = 'already_linked';
+        withheld.push({ ...binding, issue: 'already_linked' });
         continue;
       }
-      plausible.push({ ...binding, issue: evidence.issue });
-      if (evidence.issue) issue = evidence.issue;
+      plausible.push(binding);
+      if (evidence.issue) withheld.push({ ...binding, issue: evidence.issue });
       else if (evidence.matched.length) candidates.push({ ...binding, matchedServices: evidence.matched });
     }
-    yield { stackId, stackName, candidates, plausible, issue };
+    const issue =
+      (['observation_unusable', 'deployed_image_differs', 'already_linked'] as const).find((reason) =>
+        withheld.some((target) => target.issue === reason),
+      ) ?? (services.length ? 'no_matching_service' : 'no_supported_services');
+    yield { stackId, stackName, candidates, plausible, withheld, issue };
   }
 }
 
@@ -403,17 +405,23 @@ function matchingServices(
 ) {
   const matched: string[] = [];
   let hasIdentity = false;
-  let issue: WudMappingIssue | null = null;
+  let unusable = false;
+  let drifted = false;
   for (const { name, ref } of services) {
     const replicas = deployed.get(name);
     if (!replicas) continue;
     hasIdentity ||= replicas.some((row) => row.repository === ref.repository);
     const usable = replicas.filter((row): row is WudObservation => !('unusable' in row));
     if (usable.length !== replicas.length || usable.some((row) => row.failed || isStale(row, now))) {
-      issue = 'observation_unusable';
-    } else if (usable.some((row) => !matchesInstalled(row, ref))) issue ??= 'deployed_image_differs';
+      unusable = true;
+    } else if (usable.some((row) => !matchesInstalled(row, ref))) drifted = true;
     else matched.push(name);
   }
+  const issue: WudMappingIssue | null = unusable
+    ? 'observation_unusable'
+    : drifted
+      ? 'deployed_image_differs'
+      : null;
   return { hasIdentity, matched, issue };
 }
 

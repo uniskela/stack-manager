@@ -78,6 +78,20 @@ describe('WUD mapping discovery', () => {
     });
   });
 
+  it('keeps each withheld target visible and explains the same primary issue in either watcher order', () => {
+    const deployed = [{ ...observation, watcher: 'drifted', installedTag: '1.25' }, observation];
+    for (const observations of [deployed, [...deployed].reverse()]) {
+      const result = discoverWudMappings([stack], [binding], observations, now, stack.stackId);
+      expect(result).toMatchObject({ suggestions: [], choices: [], choiceIssue: 'deployed_image_differs' });
+      expect(result.withheld).toEqual(
+        expect.arrayContaining([
+          { watcher: 'drifted', project: 'wiki', issue: 'deployed_image_differs' },
+          { ...binding, issue: 'already_linked' },
+        ]),
+      );
+    }
+  });
+
   it('returns compatible project choices for the requested ambiguous stack', () => {
     expect(
       discoverWudMappings(
