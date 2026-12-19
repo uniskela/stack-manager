@@ -390,7 +390,7 @@ function* wudMappingCandidates(
       if (evidence.issue) withheld.push({ ...binding, issue: evidence.issue });
       else if (evidence.matched.length) candidates.push({ ...binding, matchedServices: evidence.matched });
     }
-    const issue =
+    const issue: WudMappingIssue =
       (['observation_unusable', 'deployed_image_differs', 'already_linked'] as const).find((reason) =>
         withheld.some((target) => target.issue === reason),
       ) ?? (services.length ? 'no_matching_service' : 'no_supported_services');
