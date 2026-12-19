@@ -10,6 +10,7 @@ import { gitServerOverrides, startGitServer } from '../support/git-server';
 import { call } from '../support/http';
 import { WUD_REFRESH_JOB } from '@/server/application/image-update-service';
 import { AppError } from '@/server/domain/errors';
+import { openSqlite } from '@/server/persistence/sqlite/database';
 
 const token = 'fixture-read-only-token';
 let h: TestHarness | undefined;
@@ -54,7 +55,9 @@ describe('WUD connections', () => {
   });
 
   it('tests a connection, keeps its token server-side and refreshes through a deduplicated job', async () => {
-    const read = vi.fn().mockResolvedValue({ rows: [] });
+    const read = vi.fn().mockResolvedValue({
+      rows: [{ issues: ['missing_compose_identity'], available: true, digestOnly: false }],
+    });
     h = await createHarness({ overrides: { wudClient: { read } } });
     const { workspaces, auth, imageUpdates, worker, jobs } = h.container;
     const actor = await auth.setupAdmin(
@@ -97,6 +100,33 @@ describe('WUD connections', () => {
     expect(read.mock.calls[1]?.[1]).toBe(token);
     expect((await jobs.get(first.jobId))?.status).toBe('succeeded');
     expect(await imageUpdates.settings(workspace.id)).toMatchObject({ refreshing: false });
+    expect((await imageUpdates.queue(workspace.id)).observationReport).toMatchObject({
+      complete: true,
+      total: 1,
+      reportedUpdates: 1,
+    });
+
+    const stored = openSqlite(h.config.databasePath);
+    try {
+      const client = stored.db.$client;
+      const row = client
+        .prepare('SELECT observations FROM wud_connections WHERE workspace_id = ?')
+        .get(workspace.id) as { observations: string };
+      expect(JSON.parse(row.observations)).toEqual([]);
+      // An old binary writes just the old observation columns on success.
+      client
+        .prepare(
+          'UPDATE wud_connections SET observations = ?, last_success_at = last_success_at + 1 WHERE workspace_id = ?',
+        )
+        .run('[]', workspace.id);
+      expect((await imageUpdates.queue(workspace.id)).observationReport).toMatchObject({
+        complete: false,
+        total: 0,
+        reportedUpdates: 0,
+      });
+    } finally {
+      stored.close();
+    }
   });
 });
 

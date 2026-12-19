@@ -14,6 +14,8 @@ export interface WudConnection {
   lastError: 'auth' | 'unavailable' | null;
 }
 
+export type NewWudConnection = Omit<WudConnection, 'observations'> & { observations: WudSnapshot };
+
 export type WudStackBinding = WudBinding & { stackId: string; workspaceId: string };
 
 export type WudMappingSource = Pick<Stack, 'id' | 'repositoryId' | 'composePath' | 'rootPath'> & {
@@ -24,7 +26,7 @@ export interface WudRepository {
   connection(workspaceId: string): Promise<WudConnection | null>;
   dueConnections(before: Date): Promise<Array<Pick<WudConnection, 'workspaceId' | 'revision'>>>;
   saveConnection(
-    connection: WudConnection,
+    connection: NewWudConnection,
     credential: CredentialRecord,
     expectedRevision: string | null,
   ): Promise<void>;

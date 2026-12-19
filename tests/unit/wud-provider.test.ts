@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeWudSnapshot, WudClient, wudBaseUrl } from '@/server/providers/wud/client';
-import { matchableWudObservations } from '@/shared/wud-snapshot';
+import { wudServiceEvidence } from '@/shared/wud-snapshot';
 
 const sample = {
   id: 'fixture-id',
@@ -18,7 +18,7 @@ const sample = {
 
 describe('WUD response handling', () => {
   it('retains only normalized fields needed to compare a Compose service', () => {
-    expect(matchableWudObservations(normalizeWudSnapshot([sample]))).toEqual([
+    expect(wudServiceEvidence(normalizeWudSnapshot([sample]))).toEqual([
       {
         watcher: 'local',
         project: 'wiki',
@@ -54,7 +54,9 @@ describe('WUD response handling', () => {
       { ...sample, labels: { ...sample.labels, 'com.docker.compose.project': 'bad project' } },
       null,
     ]);
-    expect(matchableWudObservations(snapshot)).toEqual([]);
+    const evidence = wudServiceEvidence(snapshot);
+    expect(evidence).toHaveLength(3);
+    expect(evidence.every((row) => 'unusable' in row)).toBe(true);
     expect(JSON.stringify(snapshot)).not.toContain('discard-this-value');
     expect(snapshot.rows).toMatchObject([
       {

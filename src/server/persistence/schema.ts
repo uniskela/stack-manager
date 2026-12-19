@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
-import type { StoredWudSnapshot } from '@/shared/wud-snapshot';
+import type { WudObservation } from '@/shared/image-updates';
+import type { WudPartialObservation } from '@/shared/wud-snapshot';
 
 /**
  * Physical schema for the PR #2 foundation entities and the PR #3 source workspace (docs/internal/domain/DATA_MODEL.md).
@@ -240,7 +241,12 @@ export const wudConnections = sqliteTable('wud_connections', {
     .notNull()
     .references(() => providerCredentials.id, { onDelete: 'restrict' }),
   revision: text('revision').notNull(),
-  observations: text('observations', { mode: 'json' }).$type<StoredWudSnapshot>().notNull(),
+  observations: text('observations', { mode: 'json' }).$type<WudObservation[]>().notNull(),
+  observationIntake: text('observation_intake', { mode: 'json' }).$type<{
+    revision: string;
+    readAt: number;
+    partial: WudPartialObservation[];
+  }>(),
   lastSuccessAt: ts('last_success_at').notNull(),
   lastAttemptAt: ts('last_attempt_at').notNull(),
   lastError: text('last_error', { enum: ['auth', 'unavailable'] }),

@@ -1,5 +1,10 @@
 import type { StackImageUpdate, WudBinding, WudObservation } from '@/shared/image-updates';
-import type { StoredWudSnapshot, WudObservationOutcome, WudObservationReport } from '@/shared/wud-snapshot';
+import type {
+  StoredWudSnapshot,
+  WudIntakeIssue,
+  WudObservationOutcome,
+  WudObservationReport,
+} from '@/shared/wud-snapshot';
 
 export interface WudStackInventory {
   stackId: string;
@@ -29,10 +34,14 @@ export function summarizeWudSnapshot(
         : [],
     ),
   );
-  const outcomes = new Map<WudObservationOutcome, { observations: number; updates: number }>();
+  const outcomes = new Map<
+    WudObservationOutcome,
+    Omit<WudObservationReport['outcomes'][number], 'outcome'>
+  >();
   let reportedUpdates = 0;
   let digestReports = 0;
   let unknownUpdateState = 0;
+  const additionalIssues = new Map<WudIntakeIssue, number>();
 
   function classify(row: WudObservation): WudObservationOutcome {
     const stack = stacks.get(targetKey(row));
@@ -45,8 +54,13 @@ export function summarizeWudSnapshot(
     return image.status;
   }
 
-  function count(outcome: WudObservationOutcome, available: boolean | null, digestOnly: boolean) {
-    const bucket = outcomes.get(outcome) ?? { observations: 0, updates: 0 };
+  function count(
+    outcome: WudObservationOutcome,
+    available: boolean | null,
+    digestOnly: boolean,
+    example?: string,
+  ) {
+    const bucket = outcomes.get(outcome) ?? { observations: 0, updates: 0, examples: [] };
     bucket.observations++;
     if (available) {
       bucket.updates++;
@@ -54,19 +68,32 @@ export function summarizeWudSnapshot(
       if (digestOnly) digestReports++;
     }
     if (available === null) unknownUpdateState++;
+    if (example && bucket.examples.length < 3 && !bucket.examples.includes(example)) {
+      bucket.examples.push(example);
+    }
     outcomes.set(outcome, bucket);
+  }
+
+  function countObservation(row: WudObservation) {
+    count(classify(row), row.available, row.digestOnly, [row.watcher, row.project, row.service].join(' · '));
   }
 
   const legacy = Array.isArray(snapshot);
   if (legacy) {
-    for (const row of snapshot) count(classify(row), row.available, row.digestOnly);
+    for (const row of snapshot) countObservation(row);
   } else {
     for (const row of snapshot.rows) {
       if ('observation' in row) {
-        const observation = row.observation;
-        count(classify(observation), observation.available, observation.digestOnly);
+        countObservation(row.observation);
       } else {
-        count(row.issues[0] ?? 'invalid_row', row.available, row.digestOnly);
+        const identity = row.compose
+          ? [row.compose.project, row.compose.service]
+          : [row.swarm?.serviceName, row.image?.repository];
+        const example = [row.watcher, ...identity].filter(Boolean).join(' · ');
+        count(row.issues[0] ?? 'invalid_row', row.available, row.digestOnly, example);
+        for (const issue of row.issues.slice(1)) {
+          additionalIssues.set(issue, (additionalIssues.get(issue) ?? 0) + 1);
+        }
       }
     }
   }
@@ -77,6 +104,7 @@ export function summarizeWudSnapshot(
     digestReports,
     unknownUpdateState,
     outcomes: Array.from(outcomes, ([outcome, counts]) => ({ outcome, ...counts })),
+    additionalIssues: Array.from(additionalIssues, ([issue, observations]) => ({ issue, observations })),
   };
 }
 

@@ -136,6 +136,10 @@ and image-only deployments without tracked Compose source remain visible with an
 
 ## Migration, rollback and review
 
+P0 keeps the existing accepted-observation array readable by earlier releases. It records partial observations
+in a nullable column tied to the connection revision and the successful read time. A refresh by an earlier
+release makes those diagnostics unavailable until the next successful read by a current release.
+
 1. Add the versioned snapshot and scoped binding fields with an additive migration. Use the existing
    connection and stored mapping values for legacy import. Preserve a legacy binding with its current
    connection when present, label it as legacy provenance, and retain the existing exact Compose match

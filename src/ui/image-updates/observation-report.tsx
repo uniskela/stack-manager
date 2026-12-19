@@ -56,7 +56,10 @@ export function WudObservationReport({
         </p>
       ) : null}
       {report.digestReports > 0 ? (
-        <p>{report.digestReports} of the reported updates are digest-only rebuilds.</p>
+        <p>
+          {report.digestReports} of the reported updates{' '}
+          {report.digestReports === 1 ? 'is a digest-only rebuild' : 'are digest-only rebuilds'}.
+        </p>
       ) : null}
       {report.unknownUpdateState > 0 ? (
         <p>WUD did not supply a valid update flag for {report.unknownUpdateState} observations.</p>
@@ -81,9 +84,18 @@ export function WudObservationReport({
               </tr>
             </thead>
             <tbody>
-              {report.outcomes.map(({ outcome, observations, updates }) => (
+              {report.outcomes.map(({ outcome, observations, updates, examples }) => (
                 <tr key={outcome}>
-                  <td>{reasons[outcome]}</td>
+                  <td>
+                    {reasons[outcome]}
+                    {examples.length && outcome !== 'current' && outcome !== 'available' ? (
+                      <ul className="fine-print">
+                        {examples.map((example) => (
+                          <li key={example}>{example}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </td>
                   <td>{observations}</td>
                   <td>{updates}</td>
                 </tr>
@@ -94,6 +106,18 @@ export function WudObservationReport({
       ) : (
         <p>There are no observations in this snapshot.</p>
       )}
+      {report.additionalIssues.length ? (
+        <div>
+          <p>Other issues on observations already counted above</p>
+          <ul>
+            {report.additionalIssues.map(({ issue, observations }) => (
+              <li key={issue}>
+                {observations} {observations === 1 ? 'observation' : 'observations'}. {reasons[issue]}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </details>
   );
 }

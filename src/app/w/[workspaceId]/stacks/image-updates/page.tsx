@@ -42,7 +42,7 @@ export default async function WorkspaceImageUpdatesPage({
     { value: 'setup', label: 'Stacks needing attention', count: needsSetup.length },
     {
       value: 'all',
-      label: 'Linked services',
+      label: 'Services in linked stacks',
       count: counts.linkedServices,
     },
   ];
@@ -102,7 +102,7 @@ export default async function WorkspaceImageUpdatesPage({
       ) : (
         <>
           {view === 'available' && connection && !available.length ? (
-            <p>No newer tags reported for linked stacks.</p>
+            <p>No Git tag suggestions to review.</p>
           ) : null}
           {allStacks.length > 0 ? (
             <Section id="plan-image-updates" title="Plan image updates">

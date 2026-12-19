@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { summarizeWudInventory, summarizeWudSnapshot } from '@/server/application/wud-reconciliation';
 import { normalizeWudSnapshot } from '@/server/providers/wud/client';
-import { inspectStackImages, matchImageUpdates } from '@/shared/image-updates';
-import { matchableWudObservations } from '@/shared/wud-snapshot';
+import {
+  discoverWudMappings,
+  inspectStackImages,
+  matchImageUpdates,
+  type WudObservation,
+} from '@/shared/image-updates';
+import { wudServiceEvidence } from '@/shared/wud-snapshot';
 
 const now = new Date('2026-12-18T00:00:00.000Z');
 const binding = { watcher: 'host-a', project: 'wiki' };
@@ -30,8 +35,14 @@ describe('WUD snapshot accounting', () => {
       serviceRow('removed'),
       serviceRow('older', { result: { tag: '1.25' } }),
       { ...details, watcher: 'host-b' },
-      { ...details, watcher: 'host-c', labels: {}, updateKind: { kind: 'digest' } },
-      { ...details, updateAvailable: undefined },
+      {
+        ...details,
+        watcher: 'host-c',
+        labels: {},
+        updateKind: { kind: 'digest' },
+        result: { tag: 'invalid tag' },
+      },
+      { ...serviceRow('bad-result'), updateAvailable: undefined },
       null,
     ]);
     const source = inspectStackImages(
@@ -43,7 +54,7 @@ describe('WUD snapshot accounting', () => {
         '  older: {image: nginx:1.26}\n' +
         '  missing: {image: nginx:1.26}\n',
     )!;
-    const images = matchImageUpdates(source, binding, matchableWudObservations(snapshot), now, false);
+    const images = matchImageUpdates(source, binding, wudServiceEvidence(snapshot), now, false);
     const inventory = [
       { stackId: 'wiki', stackName: 'Wiki', binding, sourceStatus: 'ready' as const, images },
     ];
@@ -54,8 +65,9 @@ describe('WUD snapshot accounting', () => {
       reportedUpdates: 9,
       digestReports: 2,
       unknownUpdateState: 2,
+      additionalIssues: [{ issue: 'invalid_update_result', observations: 1 }],
     });
-    expect(report.outcomes).toEqual([
+    expect(report.outcomes).toMatchObject([
       { outcome: 'available', observations: 2, updates: 2 },
       { outcome: 'digest', observations: 1, updates: 1 },
       { outcome: 'drift', observations: 1, updates: 1 },
@@ -63,7 +75,12 @@ describe('WUD snapshot accounting', () => {
       { outcome: 'service_outside_source', observations: 1, updates: 1 },
       { outcome: 'not_newer', observations: 1, updates: 1 },
       { outcome: 'unlinked_project', observations: 1, updates: 1 },
-      { outcome: 'missing_compose_identity', observations: 1, updates: 1 },
+      {
+        outcome: 'missing_compose_identity',
+        observations: 1,
+        updates: 1,
+        examples: ['host-c · index.docker.io/library/nginx'],
+      },
       { outcome: 'invalid_update_result', observations: 1, updates: 0 },
       { outcome: 'invalid_row', observations: 1, updates: 0 },
     ]);
@@ -74,9 +91,49 @@ describe('WUD snapshot accounting', () => {
     });
   });
 
+  it('keeps a known service with an unusable update visible and withholds a misleading alternate host', () => {
+    const evidence = wudServiceEvidence(
+      normalizeWudSnapshot([
+        { ...details, result: { tag: 'malformed tag' } },
+        { ...details, watcher: 'host-b' },
+      ]),
+    );
+    const images = inspectStackImages('services:\n  web: {image: nginx:1.26}\n')!;
+    expect(matchImageUpdates(images, binding, evidence, now, false)).toEqual([
+      { name: 'web', image: 'nginx:1.26', status: 'error', candidateTag: null },
+    ]);
+    expect(
+      discoverWudMappings([{ stackId: 'source', stackName: 'Wiki', images }], [], evidence, now, 'source'),
+    ).toMatchObject({
+      suggestions: [],
+      choiceIssue: 'competing_project',
+      withheld: [{ ...binding, issue: 'observation_unusable' }],
+      choices: [{ watcher: 'host-b', project: 'wiki', matchedServices: ['web'] }],
+    });
+  });
+
+  it('limits examples while accounting for the entire multi-host snapshot', () => {
+    const snapshot = normalizeWudSnapshot(
+      Array.from({ length: 106 }, (_, index) => ({
+        ...details,
+        watcher: `host-${index}`,
+        labels: {},
+        updateAvailable: index < 39,
+      })),
+    );
+    const report = summarizeWudSnapshot(snapshot, []);
+    expect(report).toMatchObject({ complete: true, total: 106, reportedUpdates: 39 });
+    expect(report.outcomes).toMatchObject([
+      { outcome: 'missing_compose_identity', observations: 106, updates: 39 },
+    ]);
+    expect(report.outcomes[0]?.examples).toHaveLength(3);
+  });
+
   it('keeps legacy observations usable and identifies incomplete accounting until refresh', () => {
-    const legacy = matchableWudObservations(normalizeWudSnapshot([details]));
-    expect(matchableWudObservations(legacy)).toEqual(legacy);
+    const legacy = wudServiceEvidence(normalizeWudSnapshot([details])).filter(
+      (row): row is WudObservation => !('unusable' in row),
+    );
+    expect(wudServiceEvidence(legacy)).toEqual(legacy);
     expect(summarizeWudSnapshot(legacy, [])).toMatchObject({ complete: false, total: 1, reportedUpdates: 1 });
   });
 });

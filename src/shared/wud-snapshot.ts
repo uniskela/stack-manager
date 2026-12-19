@@ -1,4 +1,4 @@
-import type { ImageUpdateStatus, WudBinding, WudObservation } from './image-updates';
+import type { ImageUpdateStatus, WudBinding, WudObservation, WudServiceEvidence } from './image-updates';
 
 export type WudIntakeIssue =
   | 'invalid_row'
@@ -8,7 +8,7 @@ export type WudIntakeIssue =
   | 'unsupported_image'
   | 'invalid_update_result';
 
-type WudPartialObservation = {
+export type WudPartialObservation = {
   issues: WudIntakeIssue[];
   available: boolean | null;
   digestOnly: boolean;
@@ -42,11 +42,20 @@ export interface WudObservationReport {
   reportedUpdates: number;
   digestReports: number;
   unknownUpdateState: number;
-  outcomes: Array<{ outcome: WudObservationOutcome; observations: number; updates: number }>;
+  outcomes: Array<{
+    outcome: WudObservationOutcome;
+    observations: number;
+    updates: number;
+    examples: string[];
+  }>;
+  additionalIssues: Array<{ issue: WudIntakeIssue; observations: number }>;
 }
 
-export function matchableWudObservations(snapshot: StoredWudSnapshot): WudObservation[] {
-  return Array.isArray(snapshot)
-    ? snapshot
-    : snapshot.rows.flatMap((row) => ('observation' in row ? [row.observation] : []));
+export function wudServiceEvidence(snapshot: StoredWudSnapshot): WudServiceEvidence[] {
+  if (Array.isArray(snapshot)) return snapshot;
+  return snapshot.rows.flatMap((row): WudServiceEvidence[] => {
+    if ('observation' in row) return [row.observation];
+    if (!row.watcher || !row.compose) return [];
+    return [{ watcher: row.watcher, ...row.compose, repository: row.image?.repository, unusable: true }];
+  });
 }

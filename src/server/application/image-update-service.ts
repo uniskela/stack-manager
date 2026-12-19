@@ -1,12 +1,13 @@
 import {
   discoverWudMappings,
+  imageReference,
   inspectStackImages,
   matchImageUpdates,
   type WudBinding,
   type WudMappingSelection,
   type WudMappingSaveResult,
 } from '@/shared/image-updates';
-import { matchableWudObservations } from '@/shared/wud-snapshot';
+import { wudServiceEvidence } from '@/shared/wud-snapshot';
 import type { Clock } from '@/server/domain/clock';
 import { ConflictError, isAppError, NotFoundError, ValidationError } from '@/server/domain/errors';
 import type { Job } from '@/server/domain/job';
@@ -206,13 +207,29 @@ export class ImageUpdateService {
 
   async discoverMappings(workspaceId: string, choiceStackId?: string) {
     const { inputs, sources, bindings, stacks, connection, now } = await this.#mappingSources(workspaceId);
-    const observations = matchableWudObservations(connection.observations);
+    const snapshot = connection.observations;
+    const observations = wudServiceEvidence(snapshot);
     const discovery = discoverWudMappings(inputs, bindings, observations, now, choiceStackId);
     const sourcesByStack = new Map(sources.map(({ stack, file }) => [stack.id, file]));
+    const missingIdentity = new Set(
+      Array.isArray(snapshot)
+        ? []
+        : snapshot.rows.flatMap((row) =>
+            'observation' in row || row.compose || !row.image ? [] : [row.image.repository],
+          ),
+    );
     for (const row of discovery.unmatchedStacks) {
       const file = sourcesByStack.get(row.stackId);
       if (!file) row.issue = 'source_unavailable';
       else if (!file.images) row.issue = 'source_invalid';
+      else if (
+        row.issue === 'no_matching_service' &&
+        file.images.some(({ image }) => {
+          const repository = image ? imageReference(image)?.repository : undefined;
+          return repository !== undefined && missingIdentity.has(repository);
+        })
+      )
+        row.issue = 'observation_identity_missing';
       if (row.stackId === choiceStackId) discovery.choiceIssue = row.issue;
     }
     if (choiceStackId) {
@@ -235,7 +252,7 @@ export class ImageUpdateService {
     const { suggestions, choices } = discoverWudMappings(
       inputs,
       bindings,
-      matchableWudObservations(connection.observations),
+      wudServiceEvidence(connection.observations),
       now,
       choiceStackId,
     );
@@ -301,7 +318,7 @@ export class ImageUpdateService {
       this.repo.bindings(workspaceId),
       this.stacks.list(workspaceId),
     ]);
-    const observations = connection ? matchableWudObservations(connection.observations) : [];
+    const observations = connection ? wudServiceEvidence(connection.observations) : [];
     const inventory = connection
       ? await this.#boundInventory(stacks, bindings, connection, observations)
       : [];
@@ -334,7 +351,7 @@ export class ImageUpdateService {
     stacks: Stack[],
     bindings: Awaited<ReturnType<WudRepository['bindings']>>,
     connection: WudConnection,
-    observations: ReturnType<typeof matchableWudObservations>,
+    observations: ReturnType<typeof wudServiceEvidence>,
   ) {
     const byStackId = new Map(bindings.map((binding) => [binding.stackId, binding]));
     return readConcurrently(
@@ -357,7 +374,7 @@ export class ImageUpdateService {
     stack: Stack,
     binding: WudBinding | null,
     connection: WudConnection | null,
-    observations = connection ? matchableWudObservations(connection.observations) : [],
+    observations = connection ? wudServiceEvidence(connection.observations) : [],
   ): Promise<WudStackInventory> {
     const file = await this.#readImages(stack);
     const parsedStatus = file?.images ? 'ready' : 'invalid';

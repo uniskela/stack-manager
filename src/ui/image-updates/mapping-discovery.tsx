@@ -113,6 +113,18 @@ export function WudMappingDiscovery({
           View workspace WUD observations
         </Link>
       ) : null}
+      {discovery?.withheld.length ? (
+        <ul className="list">
+          {discovery.withheld.map(({ watcher, project, issue }) => (
+            <li key={watcher + ':' + project}>
+              <strong>
+                {watcher} · {project}
+              </strong>
+              <p className="muted">{mappingIssues[issue]}</p>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {stackId && choices.length > 0 ? (
         <WudMatchChoice
           choices={choices}
@@ -204,6 +216,8 @@ const mappingIssues: Record<WudMappingIssue, string> = {
   source_invalid: 'The tracked Compose file could not be parsed. Check the source file for errors.',
   already_linked:
     'The matching WUD project is already linked to another Git stack. Check both stacks in the workspace.',
+  observation_identity_missing:
+    'WUD reports an image used in this stack without usable Compose labels. Check the watcher or Swarm service in the observation report.',
   no_supported_services: 'The tracked Compose file has no supported image services to compare.',
   no_matching_service:
     'No WUD project reported a matching service and image repository. Check the WUD observation report.',
