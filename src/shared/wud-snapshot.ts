@@ -15,7 +15,7 @@ export type WudPartialObservation = {
   watcher?: string;
   compose?: Pick<WudBinding, 'project'> & { service: string };
   swarm?: { namespace: string; serviceName: string };
-  image?: Pick<WudObservation, 'repository' | 'installedTag' | 'installedDigest'>;
+  image?: Pick<WudObservation, 'repository' | 'installedDigest'> & { installedTag: string | null };
 };
 
 export type WudSnapshotRow = { observation: WudObservation } | WudPartialObservation;

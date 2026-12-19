@@ -11,6 +11,8 @@ import { call } from '../support/http';
 import { WUD_REFRESH_JOB } from '@/server/application/image-update-service';
 import { AppError } from '@/server/domain/errors';
 import { openSqlite } from '@/server/persistence/sqlite/database';
+import type { WudClient } from '@/server/providers/wud/client';
+import type { WudPartialObservation } from '@/shared/wud-snapshot';
 
 const token = 'fixture-read-only-token';
 let h: TestHarness | undefined;
@@ -18,7 +20,9 @@ afterEach(async () => h?.cleanup());
 
 describe('WUD connections', () => {
   it('queues independent due connections and reports each enqueue failure', async () => {
-    h = await createHarness({ overrides: { wudClient: { read: vi.fn().mockResolvedValue({ rows: [] }) } } });
+    h = await createHarness({
+      overrides: { wudClient: { read: vi.fn<WudClient['read']>().mockResolvedValue({ rows: [] }) } },
+    });
     const { workspaces, auth, imageUpdates, jobs } = h.container;
     const { user } = await auth.setupAdmin(
       { username: 'admin', password: 'a random test password' },
@@ -55,7 +59,7 @@ describe('WUD connections', () => {
   });
 
   it('tests a connection, keeps its token server-side and refreshes through a deduplicated job', async () => {
-    const read = vi.fn().mockResolvedValue({
+    const read = vi.fn<WudClient['read']>().mockResolvedValue({
       rows: [{ issues: ['missing_compose_identity'], available: true, digestOnly: false }],
     });
     h = await createHarness({ overrides: { wudClient: { read } } });
@@ -167,9 +171,13 @@ describe('WUD image updates over authenticated routes', () => {
           digestOnly: false,
         },
       ];
-      const ignored = { issues: ['missing_compose_identity'], available: true, digestOnly: true } as const;
+      const ignored: WudPartialObservation = {
+        issues: ['missing_compose_identity'],
+        available: true,
+        digestOnly: true,
+      };
       const read = vi
-        .fn()
+        .fn<WudClient['read']>()
         .mockResolvedValue({ rows: [...rows.map((observation) => ({ observation })), ignored] });
       h = await createHarness({ overrides: { ...gitServerOverrides(git), wudClient: { read } } });
       const { auth, workspaces, worker, stacks, source, imageUpdates } = h.container;
@@ -257,7 +265,7 @@ describe('WUD image updates over authenticated routes', () => {
       );
 
       expect((await call(stackUpdates.DELETE, { ...base, method: 'DELETE' })).status).toBe(200);
-      const alternate = { ...rows[0], watcher: 'alternate-host' };
+      const alternate = { ...rows[0]!, watcher: 'alternate-host' };
       read.mockResolvedValueOnce({ rows: [...rows, alternate].map((observation) => ({ observation })) });
       await imageUpdates.requestRefresh(workspaceId);
       await worker.runOnce();

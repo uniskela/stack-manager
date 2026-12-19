@@ -10,6 +10,7 @@ import type {
   GiteaImageUpdatePull,
 } from '@/server/providers/git/gitea-image-update-pulls';
 import { GitCli } from '@/server/providers/git/git-cli';
+import type { WudClient } from '@/server/providers/wud/client';
 import type { ImageUpdatePreview } from '@/shared/image-update-planning';
 import { gitServerOverrides, startGitServer, type GitServer } from '../support/git-server';
 import { call } from '../support/http';
@@ -242,7 +243,7 @@ describe('image update draft staging', () => {
   );
 
   it('rechecks a WUD candidate before staging its preview', async () => {
-    const read = vi.fn();
+    const read = vi.fn<WudClient['read']>();
     const observation = {
       watcher: 'local',
       project: 'compose',
@@ -283,7 +284,7 @@ describe('image update draft staging', () => {
     expect(files[0]?.changes[0]?.notes).toContain(
       'WUD supplied this tag without saying when it checked the registry.',
     );
-    read.mockResolvedValue([{ ...observation, candidateTag: '1.29' }]);
+    read.mockResolvedValue({ rows: [{ observation: { ...observation, candidateTag: '1.29' } }] });
     await imageUpdates.configure(
       workspace.id,
       { ...connection, expectedRevision: configured.revision },
@@ -331,7 +332,7 @@ async function arrangeNativePublication({
     signals: [],
     detail: checked ? '' : 'Missing release range.',
   });
-  const read = vi.fn().mockResolvedValue({
+  const read = vi.fn<WudClient['read']>().mockResolvedValue({
     rows: [
       {
         observation: {

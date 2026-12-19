@@ -31,9 +31,11 @@ const labelFields = z.object({
 const imageSchema = z.object({
   registry: z.object({ url: z.string().max(512) }),
   name: z.string().max(255),
-  tag: z.object({ value: z.string().refine(isImageTag) }),
-  digest: z.object({ repo: z.string().nullable().optional() }).nullish(),
+  tag: z.unknown().optional(),
+  digest: z.unknown().optional(),
 });
+const installedTag = z.object({ value: z.string().refine(isImageTag) });
+const installedDigest = z.object({ repo: z.string().nullable().optional() }).nullish();
 const updateSchema = z.object({
   checkedAt: z.string().max(64).nullish(),
   updateAvailable: z.boolean(),
@@ -62,11 +64,16 @@ function normalizeImage(raw: unknown) {
   const host = registryHost(image.registry.url);
   const repository = host && canonicalImageRepository(host, image.name);
   if (!repository) return undefined;
-  const digest = image.digest?.repo;
+  const tag = installedTag.safeParse(image.tag).data?.value ?? null;
+  const digestResult = installedDigest.safeParse(image.digest);
+  const digest = digestResult.data?.repo;
   return {
-    repository,
-    installedTag: image.tag.value,
-    installedDigest: digest && isImageDigest(digest) ? digest : null,
+    evidence: {
+      repository,
+      installedTag: tag,
+      installedDigest: digest && isImageDigest(digest) ? digest : null,
+    },
+    tag: digestResult.success ? tag : null,
   };
 }
 
@@ -83,14 +90,14 @@ function normalizeObservation(entry: unknown): WudSnapshotRow {
   const update = updateSchema.safeParse(entry).data;
   const updateAvailable = z.boolean().safeParse(raw.data.updateAvailable).data;
   const digestOnly = raw.data.updateKind?.kind === 'digest';
-  if (!watcher || !project || !service || !image || !update) {
+  if (!watcher || !project || !service || !image?.tag || !update) {
     const issues: WudIntakeIssue[] = [];
     if (!watcher) issues.push('invalid_watcher');
     if (!project || !service) {
       const missing = rawProject == null || rawService == null;
       issues.push(missing ? 'missing_compose_identity' : 'invalid_compose_identity');
     }
-    if (!image) issues.push('unsupported_image');
+    if (!image?.tag) issues.push('unsupported_image');
     if (!update) issues.push('invalid_update_result');
     const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
     const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
@@ -101,7 +108,7 @@ function normalizeObservation(entry: unknown): WudSnapshotRow {
       ...(watcher ? { watcher } : {}),
       ...(project && service ? { compose: { project, service } } : {}),
       ...(namespace && serviceName ? { swarm: { namespace, serviceName } } : {}),
-      ...(image ? { image } : {}),
+      ...(image ? { image: image.evidence } : {}),
     };
   }
   const checkedAt = Date.parse(update.checkedAt ?? '');
@@ -110,7 +117,8 @@ function normalizeObservation(entry: unknown): WudSnapshotRow {
     watcher,
     project,
     service,
-    ...image,
+    ...image.evidence,
+    installedTag: image.tag,
     checkedAt: Number.isFinite(checkedAt) ? new Date(checkedAt).toISOString() : null,
     available: update.updateAvailable,
     candidateTag: update.result?.tag ?? null,

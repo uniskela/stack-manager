@@ -91,26 +91,32 @@ describe('WUD snapshot accounting', () => {
     });
   });
 
-  it('keeps a known service with an unusable update visible and withholds a misleading alternate host', () => {
-    const evidence = wudServiceEvidence(
-      normalizeWudSnapshot([
-        { ...details, result: { tag: 'malformed tag' } },
-        { ...details, watcher: 'host-b' },
-      ]),
-    );
-    const images = inspectStackImages('services:\n  web: {image: nginx:1.26}\n')!;
-    expect(matchImageUpdates(images, binding, evidence, now, false)).toEqual([
-      { name: 'web', image: 'nginx:1.26', status: 'error', candidateTag: null },
-    ]);
-    expect(
-      discoverWudMappings([{ stackId: 'source', stackName: 'Wiki', images }], [], evidence, now, 'source'),
-    ).toMatchObject({
-      suggestions: [],
-      choiceIssue: 'competing_project',
-      withheld: [{ ...binding, issue: 'observation_unusable' }],
-      choices: [{ watcher: 'host-b', project: 'wiki', matchedServices: ['web'] }],
-    });
-  });
+  it.each([
+    ['result', { result: { tag: 'malformed tag' } }],
+    ['installed tag', { image: { ...details.image, tag: { value: 'malformed tag' } } }],
+  ])(
+    'uses known identity when the %s is unusable and withholds a misleading alternate host',
+    (_, invalid) => {
+      const evidence = wudServiceEvidence(
+        normalizeWudSnapshot([
+          { ...details, ...invalid },
+          { ...details, watcher: 'host-b' },
+        ]),
+      );
+      const images = inspectStackImages('services:\n  web: {image: nginx:1.26}\n')!;
+      expect(matchImageUpdates(images, binding, evidence, now, false)).toEqual([
+        { name: 'web', image: 'nginx:1.26', status: 'error', candidateTag: null },
+      ]);
+      expect(
+        discoverWudMappings([{ stackId: 'source', stackName: 'Wiki', images }], [], evidence, now, 'source'),
+      ).toMatchObject({
+        suggestions: [],
+        choiceIssue: 'competing_project',
+        withheld: [{ ...binding, issue: 'observation_unusable' }],
+        choices: [{ watcher: 'host-b', project: 'wiki', matchedServices: ['web'] }],
+      });
+    },
+  );
 
   it('limits examples while accounting for the entire multi-host snapshot', () => {
     const snapshot = normalizeWudSnapshot(
