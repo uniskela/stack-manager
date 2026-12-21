@@ -303,10 +303,18 @@ describe('WUD image updates over authenticated routes', () => {
         expect.objectContaining({ id: stackId, unmatched: [] }),
       );
       const mapping = { stackId, watcher: 'local', project: 'wiki' };
+      const expectedRevision = connection.json.connection.revision;
       const save = (mappings: (typeof mapping)[], confirmChoice?: true) =>
-        call(wudMappings.POST, { ...request, method: 'POST', body: { mappings, confirmChoice } });
+        call(wudMappings.POST, {
+          ...request,
+          method: 'POST',
+          body: { mappings, confirmChoice, expectedRevision },
+        });
       const manual = { watcher: 'another-host', project: 'wiki' };
-      expect((await call(stackUpdates.PUT, { ...base, method: 'PUT', body: manual })).status).toBe(200);
+      expect(
+        (await call(stackUpdates.PUT, { ...base, method: 'PUT', body: { ...manual, expectedRevision } }))
+          .status,
+      ).toBe(200);
       expect(
         (await save([mapping, { stackId: cache.id, watcher: 'local', project: 'cache-prod' }])).json.results,
       ).toEqual([
@@ -318,7 +326,9 @@ describe('WUD image updates over authenticated routes', () => {
         expect.objectContaining({ id: stackId, unmatched: ['app'] }),
       );
 
-      expect((await call(stackUpdates.DELETE, { ...base, method: 'DELETE' })).status).toBe(200);
+      expect(
+        (await call(stackUpdates.DELETE, { ...base, method: 'DELETE', body: { expectedRevision } })).status,
+      ).toBe(200);
       const alternate = { ...rows[0]!, watcher: 'alternate-host' };
       read.mockResolvedValueOnce({ rows: [...rows, alternate].map((observation) => ({ observation })) });
       await imageUpdates.requestRefresh(workspaceId);
@@ -355,7 +365,7 @@ describe('WUD image updates over authenticated routes', () => {
           await call(stackUpdates.PUT, {
             ...base,
             method: 'PUT',
-            body: { watcher: 'local', project: 'wiki' },
+            body: { watcher: 'local', project: 'wiki', expectedRevision },
           })
         ).status,
       ).toBe(200);
@@ -457,6 +467,15 @@ describe('WUD image updates over authenticated routes', () => {
         },
       });
       expect(replacement.status).toBe(200);
+      expect((await save([mapping])).status).toBe(409);
+      expect(
+        (await call(stackUpdates.PUT, { ...base, method: 'PUT', body: { ...manual, expectedRevision } }))
+          .status,
+      ).toBe(409);
+      expect((await call(stackUpdates.PUT, { ...base, method: 'PUT', body: manual })).status).toBe(400);
+      expect(
+        (await call(stackUpdates.DELETE, { ...base, method: 'DELETE', body: { expectedRevision } })).status,
+      ).toBe(409);
       expect(await imageUpdates.stack(workspaceId, stackId)).toMatchObject({
         binding: { watcher: 'local', project: 'wiki' },
         bindingHeld: true,

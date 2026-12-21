@@ -9,7 +9,7 @@ type Params = { workspaceId: string };
 const request = z
   .strictObject({
     confirmChoice: z.literal(true).optional(),
-    expectedRevision: z.uuid().optional(),
+    expectedRevision: z.uuid(),
     mappings: z
       .array(
         z.strictObject({

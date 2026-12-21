@@ -3,10 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 const port = Number(process.env.E2E_PORT ?? 3100);
 const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${port}`;
 // The WUD browser test seeds a disposable app database owned by the local test server.
-const browserTestIgnore = [
-  /changes-commit\.spec\.ts/,
-  ...(!process.env.E2E_WUD_FIXTURE_DIR || process.env.E2E_BASE_URL ? [/wud-reconciliation\.spec\.ts/] : []),
-];
+const browserTestIgnore = [/changes-commit\.spec\.ts/, /wud-reconciliation\.spec\.ts/];
+const wudFixtureEnabled = !!process.env.E2E_WUD_FIXTURE_DIR && !process.env.E2E_BASE_URL;
 
 /**
  * UI tests: the onboarding journey plus axe accessibility checks at desktop and mobile widths.
@@ -49,6 +47,22 @@ export default defineConfig({
       dependencies: ['git-workflow'],
       use: { ...devices['Pixel 7'] },
     },
+    ...(wudFixtureEnabled
+      ? [
+          {
+            name: 'wud-desktop',
+            testMatch: /wud-reconciliation\.spec\.ts/,
+            dependencies: ['git-workflow-mobile'],
+            use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 860 } },
+          },
+          {
+            name: 'wud-mobile',
+            testMatch: /wud-reconciliation\.spec\.ts/,
+            dependencies: ['wud-desktop'],
+            use: { ...devices['Pixel 7'] },
+          },
+        ]
+      : []),
   ],
   webServer: process.env.E2E_BASE_URL
     ? undefined

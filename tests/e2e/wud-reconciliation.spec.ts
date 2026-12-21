@@ -71,6 +71,47 @@ test('runs and reads a workspace WUD report with no unbound stacks', async ({ pa
   await expect(page.getByText('Report updated.')).toBeVisible();
   await page.getByText('0 likely matches · 0 stacks to check').click();
   await expect(page.getByText('1 WUD observations · 1 without usable deployment identity')).toBeVisible();
+  const project = 'synthetic-project-'.padEnd(128, 'x');
+  const watcher = 'synthetic-watcher-'.padEnd(128, 'y');
+  await page.route('**/image-updates/reconciliation', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      json: {
+        status: 'current',
+        readError: null,
+        report: {
+          evaluatedAt: new Date().toISOString(),
+          observations: 1,
+          unresolvedObservations: 0,
+          stacks: [
+            {
+              stackId: randomUUID(),
+              stackName: 'Synthetic stack',
+              status: 'review',
+              reason: 'service_images',
+              targets: [
+                {
+                  kind: 'compose',
+                  project,
+                  watcher,
+                  matchedServices: 1,
+                  reportedUpdates: 1,
+                  evidence: 'service_images',
+                },
+              ],
+              targetCount: 1,
+            },
+          ],
+        },
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Run reconciliation report' }).click();
+  const target = page.getByText(project, { exact: false });
+  await expect(target).toContainText(watcher);
+  expect(await target.evaluate((node) => node.scrollWidth)).toBeLessThanOrEqual(
+    await target.evaluate((node) => node.clientWidth),
+  );
   await expectAccessible(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     page.viewportSize()!.width,

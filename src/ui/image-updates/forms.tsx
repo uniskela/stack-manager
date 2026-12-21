@@ -250,7 +250,7 @@ export function WudBindingForm({
             onClick={() => {
               setMessage(null);
               void run(async () => {
-                await api(endpoint, { method: 'DELETE' });
+                await api(endpoint, { method: 'DELETE', body: { expectedRevision: connectionRevision } });
                 setWatcher('');
                 setProject('');
                 setMessage('Stack mapping removed.');

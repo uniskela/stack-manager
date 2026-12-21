@@ -6,7 +6,7 @@ const binding = z
   .object({
     watcher: z.string().trim().min(1).max(128),
     project: z.string().trim().min(1).max(128),
-    expectedRevision: z.uuid().nullable().optional(),
+    expectedRevision: z.uuid().nullable(),
   })
   .strict();
 
@@ -29,7 +29,17 @@ export const PUT = defineRoute<Params, z.infer<typeof binding>>(
   },
 );
 
-export const DELETE = defineRoute<Params>({ auth: 'user' }, async ({ container, params, session }) => {
-  await container.imageUpdates.setBinding(params.workspaceId, params.stackId, null, session.user.id);
-  return { binding: null };
-});
+const unlink = z.strictObject({ expectedRevision: z.uuid().nullable() });
+export const DELETE = defineRoute<Params, z.infer<typeof unlink>>(
+  { auth: 'user', body: unlink },
+  async ({ container, params, session, body }) => {
+    await container.imageUpdates.setBinding(
+      params.workspaceId,
+      params.stackId,
+      null,
+      session.user.id,
+      body.expectedRevision,
+    );
+    return { binding: null };
+  },
+);

@@ -119,6 +119,22 @@ function scopeKey(kind: WudOrchestrator, watcher: string, project: string, clust
   return JSON.stringify([kind, cluster ? ['cluster', cluster] : ['watcher', watcher], project]);
 }
 
+function addObservation(target: Target, entry: EvidenceRow) {
+  target.watchers.add(entry.watcher);
+  if (entry.serviceId) {
+    const observedId = target.swarmServices.get(entry.service);
+    if (observedId && observedId !== entry.serviceId) target.conflict = true;
+    else target.swarmServices.set(entry.service, entry.serviceId);
+  }
+  target.conflict ||= entry.conflict === true;
+  target.badPath ||= entry.badPath === true;
+  if (entry.composePath) target.paths.add(entry.composePath);
+  const repositories = target.services.get(entry.service) ?? new Set<string>();
+  if (entry.repository) repositories.add(entry.repository);
+  target.services.set(entry.service, repositories);
+  if (entry.available) target.reportedUpdates++;
+}
+
 function targetsFromSnapshot(snapshot: StoredWudSnapshot, rules: WudReconciliationRules) {
   const clusterByWatcher = new Map(
     rules.clusters.flatMap(({ name, watchers }) => watchers.map((watcher) => [watcher, name] as const)),
@@ -151,19 +167,7 @@ function targetsFromSnapshot(snapshot: StoredWudSnapshot, rules: WudReconciliati
       };
       targets.set(key, target);
     }
-    target.watchers.add(entry.watcher);
-    if (entry.serviceId) {
-      const observedId = target.swarmServices.get(entry.service);
-      if (observedId && observedId !== entry.serviceId) target.conflict = true;
-      else target.swarmServices.set(entry.service, entry.serviceId);
-    }
-    target.conflict ||= entry.conflict === true;
-    target.badPath ||= entry.badPath === true;
-    if (entry.composePath) target.paths.add(entry.composePath);
-    const repositories = target.services.get(entry.service) ?? new Set<string>();
-    if (entry.repository) repositories.add(entry.repository);
-    target.services.set(entry.service, repositories);
-    if (entry.available) target.reportedUpdates++;
+    addObservation(target, entry);
   }
   return { targets, unresolved, total: rows.length };
 }

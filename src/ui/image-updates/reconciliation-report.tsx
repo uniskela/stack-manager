@@ -51,37 +51,47 @@ export function WudReconciliationReport({
   workerEnabled: boolean;
 }>) {
   const endpoint = `/api/workspaces/${workspaceId}/image-updates/reconciliation`;
-  const [view, setView] = useState(initial);
+  const [polled, setPolled] = useState<{
+    initial: WudReconciliationView;
+    view: WudReconciliationView;
+  } | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState('');
+  const view = polled?.initial === initial ? polled.view : initial;
 
   useEffect(() => {
-    if (view.status !== 'pending') return;
+    if (!workerEnabled || view.status === 'disconnected' || requesting) return;
     let cancelled = false;
-    const interval = window.setInterval(() => {
-      void api<WudReconciliationView>(endpoint)
-        .then((next) => {
+    let timer: number;
+    const pending = view.status === 'pending';
+    const delay = pending ? 2_000 : 15_000;
+    async function poll() {
+      if (document.visibilityState === 'visible') {
+        try {
+          const next = await api<WudReconciliationView>(endpoint);
           if (!cancelled) {
-            setView(next);
-            setError('');
+            setPolled({ initial, view: next });
+            if (pending) setError('');
           }
-        })
-        .catch(() => {
-          if (!cancelled) setError('Could not check report status. Retrying…');
-        });
-    }, 2000);
+        } catch {
+          if (!cancelled && pending) setError('Could not check report status. Retrying…');
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(() => void poll(), delay);
+    }
+    timer = window.setTimeout(() => void poll(), delay);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      window.clearTimeout(timer);
     };
-  }, [endpoint, view.status]);
+  }, [endpoint, initial, requesting, view.status, workerEnabled]);
 
   async function run() {
     setRequesting(true);
     setError('');
     try {
       await api(endpoint, { method: 'POST' });
-      setView(await api<WudReconciliationView>(endpoint));
+      setPolled({ initial, view: await api<WudReconciliationView>(endpoint) });
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : 'Could not request the report.');
     } finally {
@@ -116,7 +126,7 @@ export function WudReconciliationReport({
       </output>
       <FormError message={error} />
       {report ? (
-        <details>
+        <details className="wud-reconciliation-details">
           <summary>
             {likely} likely matches · {attention} stacks to check
           </summary>

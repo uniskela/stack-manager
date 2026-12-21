@@ -52,13 +52,14 @@ export function WudMappingDiscovery({
   }
 
   async function save(mappings: WudMappingSelection[], confirmChoice?: true) {
+    if (!discovery) return;
     setBusy('save');
     setProblem(null);
     setMessage('');
     try {
       const { results } = await api<WudMappingSaveResult>(endpoint, {
         method: 'POST',
-        body: { mappings, confirmChoice, expectedRevision: discovery?.connectionRevision },
+        body: { mappings, confirmChoice, expectedRevision: discovery.connectionRevision },
       });
       const saved = results.filter((row) => row.status === 'saved').length;
       const processed = new Set(results.map((row) => row.stackId));
