@@ -6,6 +6,7 @@ import {
   type WudObservation,
 } from '@/shared/image-updates';
 import type { WudIntakeIssue, WudSnapshot, WudSnapshotRow } from '@/shared/wud-snapshot';
+import { isWudCheckoutPath } from '@/shared/wud-reconciliation';
 import { AppError, ValidationError } from '@/server/domain/errors';
 import { safeChangelogUrl } from '@/server/providers/changelog/reader';
 import { readHttps } from '@/server/security/https-read';
@@ -27,6 +28,8 @@ const labelFields = z.object({
   'com.docker.compose.service': z.unknown().optional(),
   'com.docker.stack.namespace': z.unknown().optional(),
   'com.docker.swarm.service.name': z.unknown().optional(),
+  'com.docker.swarm.service.id': z.unknown().optional(),
+  'com.docker.compose.project.config_files': z.unknown().optional(),
 });
 const imageSchema = z.object({
   registry: z.object({ url: z.string().max(512) }),
@@ -85,10 +88,31 @@ function observationLabels(raw: unknown) {
   const service = identifier.safeParse(rawService).data;
   const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
   const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
+  const serviceId = identifier.safeParse(labels?.['com.docker.swarm.service.id']).data;
+  const swarm =
+    namespace && serviceName ? { namespace, serviceName, ...(serviceId ? { serviceId } : {}) } : undefined;
+  const rawPath = labels?.['com.docker.compose.project.config_files'];
+  const composePath = typeof rawPath === 'string' && isWudCheckoutPath(rawPath) ? rawPath : undefined;
+  const composePathInvalid = rawPath != null && !composePath;
+  const swarmIncomplete =
+    !swarm &&
+    (labels?.['com.docker.stack.namespace'] != null ||
+      labels?.['com.docker.swarm.service.name'] != null ||
+      labels?.['com.docker.swarm.service.id'] != null);
   const missingCompose = rawProject == null || rawService == null;
   return {
     compose: project && service ? { project, service } : undefined,
-    swarm: namespace && serviceName ? { namespace, serviceName } : undefined,
+    swarm,
+    identity:
+      composePath || swarm || swarmIncomplete || composePathInvalid
+        ? {
+            composePath,
+            swarm,
+            ...(swarmIncomplete && namespace ? { swarmNamespace: namespace } : {}),
+            ...(swarmIncomplete ? { swarmIncomplete: true as const } : {}),
+            ...(composePathInvalid ? { composePathInvalid: true as const } : {}),
+          }
+        : undefined,
     composeIssue: missingCompose
       ? ('missing_compose_identity' as const)
       : ('invalid_compose_identity' as const),
@@ -98,7 +122,7 @@ function observationLabels(raw: unknown) {
 function normalizeObservation(entry: unknown): WudSnapshotRow {
   const raw = rowSchema.safeParse(entry);
   if (!raw.success) return { issues: ['invalid_row'], available: null, digestOnly: false };
-  const { compose, swarm, composeIssue } = observationLabels(raw.data.labels);
+  const { compose, swarm, identity, composeIssue } = observationLabels(raw.data.labels);
   const watcher = identifier.safeParse(raw.data.watcher).data;
   const image = normalizeImage(raw.data.image);
   const update = updateSchema.safeParse(entry).data;
@@ -117,6 +141,7 @@ function normalizeObservation(entry: unknown): WudSnapshotRow {
       watcher,
       compose,
       swarm,
+      identity,
       image: image?.evidence,
     };
   }
@@ -133,6 +158,7 @@ function normalizeObservation(entry: unknown): WudSnapshotRow {
     ...(changelogUrl ? { changelogUrl } : {}),
     digestOnly: update.updateKind?.kind === 'digest',
     failed: update.error !== undefined && update.error !== null,
+    ...(identity ? { identity } : {}),
   };
   return { observation };
 }

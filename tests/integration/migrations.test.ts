@@ -42,7 +42,9 @@ describe('migrations', () => {
       'users',
       'workspaces',
       'wud_connections',
+      'wud_reconciliation_state',
       'wud_stack_bindings',
+      'wud_suppressed_stacks',
     ]);
     const jobCols = client
       .prepare('PRAGMA table_info(jobs)')

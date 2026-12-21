@@ -64,6 +64,7 @@ jobs:
           # Public, credential-free sample repository for the source workspace (editor) tests.
           E2E_GIT_REMOTE: https://github.com/docker/awesome-compose.git
           E2E_STACK_ROOT: nginx-golang
+          E2E_WUD_FIXTURE_DIR: ${{ runner.temp }}/wud-browser-fixtures
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm test:e2e

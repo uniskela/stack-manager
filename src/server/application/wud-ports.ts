@@ -2,10 +2,19 @@ import type { WudBinding } from '@/shared/image-updates';
 import type { StoredWudSnapshot, WudSnapshot } from '@/shared/wud-snapshot';
 import type { CredentialRecord } from '@/server/domain/credential';
 import type { Stack } from '@/server/domain/stack';
+import type { Job } from '@/server/domain/job';
+import type {
+  WudReconciliationReport,
+  WudReconciliationRules,
+  WudSourceScope,
+} from '@/shared/wud-reconciliation';
+import type { EnqueueJobInput } from './ports';
 
 export interface WudConnection {
   workspaceId: string;
   revision: string;
+  sourceId: string;
+  snapshotId: string;
   baseUrl: string;
   credentialId: string;
   observations: StoredWudSnapshot;
@@ -16,7 +25,47 @@ export interface WudConnection {
 
 export type NewWudConnection = Omit<WudConnection, 'observations'> & { observations: WudSnapshot };
 
-export type WudStackBinding = WudBinding & { stackId: string; workspaceId: string };
+export type WudStackBinding = WudBinding & {
+  stackId: string;
+  workspaceId: string;
+  sourceId: string | null;
+  revision: string | null;
+  sourceCurrent: boolean;
+  provenance: 'legacy' | 'confirmed' | null;
+  confirmedAt: Date | null;
+};
+
+export interface WudReconciliationInput {
+  connection: WudConnection;
+  rulesRevision: string | null;
+  rules: WudReconciliationRules;
+  report: WudReconciliationReport | null;
+  reportKey: string | null;
+  stacks: (Stack &
+    WudSourceScope & { head: string | null; binding: WudStackBinding | null; suppressed: boolean })[];
+}
+
+export function wudReconciliationKey(input: WudReconciliationInput): string {
+  const { connection, rulesRevision, stacks } = input;
+  return JSON.stringify([
+    connection.sourceId,
+    connection.revision,
+    connection.snapshotId,
+    connection.lastError,
+    rulesRevision,
+    stacks.map(({ id, name, repositoryId, branch, rootPath, composePath, head, binding, suppressed }) => [
+      id,
+      name,
+      repositoryId,
+      branch,
+      rootPath,
+      composePath,
+      head,
+      binding,
+      suppressed,
+    ]),
+  ]);
+}
 
 export type WudMappingSource = Pick<Stack, 'id' | 'repositoryId' | 'composePath' | 'rootPath'> & {
   commitSha: string;
@@ -29,20 +78,51 @@ export interface WudRepository {
     connection: NewWudConnection,
     credential: CredentialRecord,
     expectedRevision: string | null,
+    reconcile?: EnqueueJobInput,
+    replaceSource?: boolean,
   ): Promise<void>;
   removeConnection(workspaceId: string, expectedRevision: string): Promise<void>;
   recordRefresh(
     workspaceId: string,
     revision: string,
     at: Date,
-    result: { observations: WudSnapshot } | { error: NonNullable<WudConnection['lastError']> },
+    result:
+      | { observations: WudSnapshot; snapshotId: string; reconcile?: EnqueueJobInput }
+      | { error: NonNullable<WudConnection['lastError']> },
   ): Promise<boolean>;
   bindings(workspaceId: string): Promise<WudStackBinding[]>;
-  setBinding(workspaceId: string, stackId: string, binding: WudBinding | null): Promise<void>;
+  setBinding(
+    workspaceId: string,
+    stackId: string,
+    binding: WudBinding | null,
+    revision: string,
+    expectedConnectionRevision: string | null,
+    confirmedAt: Date,
+    reconcile?: EnqueueJobInput,
+  ): Promise<void>;
   saveDiscoveredBinding(
     workspaceId: string,
-    snapshot: Pick<WudConnection, 'revision' | 'lastSuccessAt'>,
+    snapshot: Pick<WudConnection, 'revision' | 'lastSuccessAt' | 'snapshotId'>,
     source: WudMappingSource,
     binding: WudBinding,
+    revision: string,
+    confirmedAt: Date,
+    reconcile?: EnqueueJobInput,
+  ): Promise<boolean>;
+  reconciliationInput(workspaceId: string): Promise<WudReconciliationInput | null>;
+  saveReconciliation(
+    workspaceId: string,
+    key: string,
+    report: WudReconciliationReport,
+    job: Pick<Job, 'id' | 'leaseOwner'>,
+    now: Date,
+  ): Promise<boolean>;
+  saveReconciliationRules(
+    workspaceId: string,
+    connectionRevision: string,
+    previousRulesRevision: string | null,
+    revision: string,
+    rules: WudReconciliationRules,
+    reconcile?: EnqueueJobInput,
   ): Promise<boolean>;
 }

@@ -17,7 +17,10 @@ import { Alert } from '@/ui/primitives/alert';
 import { Button } from '@/ui/primitives/button';
 import { TableWrap } from '@/ui/primitives/table-wrap';
 
-type DiscoveryResult = Discovery & { linked: { checked: number; attention: number } | null };
+type DiscoveryResult = Discovery & {
+  linked: { checked: number; attention: number } | null;
+  connectionRevision: string;
+};
 type MappingActivity = 'find' | 'save' | null;
 
 export function WudMappingDiscovery({
@@ -55,7 +58,7 @@ export function WudMappingDiscovery({
     try {
       const { results } = await api<WudMappingSaveResult>(endpoint, {
         method: 'POST',
-        body: { mappings, confirmChoice },
+        body: { mappings, confirmChoice, expectedRevision: discovery?.connectionRevision },
       });
       const saved = results.filter((row) => row.status === 'saved').length;
       const processed = new Set(results.map((row) => row.stackId));

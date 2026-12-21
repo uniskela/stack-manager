@@ -2,6 +2,11 @@ import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { WudObservation } from '@/shared/image-updates';
 import type { WudPartialObservation } from '@/shared/wud-snapshot';
+import type {
+  WudReconciliationReport,
+  WudReconciliationRules,
+  WudSourceScope,
+} from '@/shared/wud-reconciliation';
 
 /**
  * Physical schema for the PR #2 foundation entities and the PR #3 source workspace (docs/internal/domain/DATA_MODEL.md).
@@ -242,6 +247,9 @@ export const wudConnections = sqliteTable('wud_connections', {
     .references(() => providerCredentials.id, { onDelete: 'restrict' }),
   revision: text('revision').notNull(),
   observations: text('observations', { mode: 'json' }).$type<WudObservation[]>().notNull(),
+  sourceId: text('source_id'),
+  sourceUrl: text('source_url'),
+  snapshotId: text('snapshot_id'),
   observationIntake: text('observation_intake', { mode: 'json' }).$type<{
     revision: string;
     readAt: number;
@@ -263,9 +271,36 @@ export const wudStackBindings = sqliteTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     watcher: text('watcher').notNull(),
     project: text('project').notNull(),
+    sourceId: text('source_id'),
+    revision: text('revision'),
+    sourceScope: text('source_scope', { mode: 'json' }).$type<WudSourceScope>(),
+    provenance: text('provenance', { enum: ['legacy', 'confirmed'] }),
+    confirmedAt: ts('confirmed_at'),
   },
-  (t) => [uniqueIndex('wud_stack_binding_workspace_target_uq').on(t.workspaceId, t.watcher, t.project)],
+  (t) => [
+    uniqueIndex('wud_stack_binding_source_target_uq').on(t.workspaceId, t.sourceId, t.watcher, t.project),
+  ],
 );
+
+export const wudReconciliationState = sqliteTable('wud_reconciliation_state', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  sourceId: text('source_id'),
+  rulesRevision: text('rules_revision'),
+  rules: text('rules', { mode: 'json' }).$type<WudReconciliationRules>(),
+  reportKey: text('report_key'),
+  report: text('report', { mode: 'json' }).$type<WudReconciliationReport>(),
+});
+
+export const wudSuppressedStacks = sqliteTable('wud_suppressed_stacks', {
+  stackId: text('stack_id')
+    .primaryKey()
+    .references(() => stacks.id, { onDelete: 'cascade' }),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+});
 
 /** No payloads or signing material. Delivery IDs survive restarts for replay protection. */
 export const gitWebhookDeliveries = sqliteTable(

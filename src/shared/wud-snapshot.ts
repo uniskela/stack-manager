@@ -1,5 +1,13 @@
 import type { ImageUpdateStatus, WudBinding, WudObservation, WudServiceEvidence } from './image-updates';
 
+export interface WudIdentityLabels {
+  composePath?: string;
+  composePathInvalid?: true;
+  swarm?: { namespace: string; serviceName: string; serviceId?: string };
+  swarmNamespace?: string;
+  swarmIncomplete?: true;
+}
+
 export type WudIntakeIssue =
   | 'invalid_row'
   | 'invalid_watcher'
@@ -14,7 +22,8 @@ export type WudPartialObservation = {
   digestOnly: boolean;
   watcher?: string;
   compose?: Pick<WudBinding, 'project'> & { service: string };
-  swarm?: { namespace: string; serviceName: string };
+  swarm?: WudIdentityLabels['swarm'];
+  identity?: WudIdentityLabels;
   image?: Pick<WudObservation, 'repository' | 'installedDigest'> & { installedTag: string | null };
 };
 
@@ -34,6 +43,9 @@ export type WudObservationOutcome =
   | 'service_outside_source'
   | 'source_unavailable'
   | 'source_invalid'
+  | 'swarm_report_only'
+  | 'identity_conflict'
+  | 'binding_held'
   | 'not_newer';
 
 export interface WudObservationReport {
@@ -51,10 +63,27 @@ export interface WudObservationReport {
   additionalIssues: Array<{ issue: WudIntakeIssue; observations: number }>;
 }
 
+export function hasConflictingComposeIdentity(
+  binding: WudBinding & { service: string },
+  labels?: WudIdentityLabels,
+) {
+  const swarm = labels?.swarm;
+  return (
+    labels?.swarmIncomplete === true ||
+    (swarm !== undefined &&
+      (swarm.namespace !== binding.project || swarm.serviceName !== `${binding.project}_${binding.service}`))
+  );
+}
+
 export function wudServiceEvidence(snapshot: StoredWudSnapshot): WudServiceEvidence[] {
-  if (Array.isArray(snapshot)) return snapshot;
-  return snapshot.rows.flatMap((row): WudServiceEvidence[] => {
-    if ('observation' in row) return [row.observation];
+  const rows = Array.isArray(snapshot) ? snapshot.map((observation) => ({ observation })) : snapshot.rows;
+  return rows.flatMap((row): WudServiceEvidence[] => {
+    if ('observation' in row) {
+      const { observation } = row;
+      if (!hasConflictingComposeIdentity(observation, observation.identity)) return [observation];
+      const { watcher, project, service, repository } = observation;
+      return [{ watcher, project, service, repository, unusable: true }];
+    }
     if (!row.watcher || !row.compose) return [];
     return [{ watcher: row.watcher, ...row.compose, repository: row.image?.repository, unusable: true }];
   });

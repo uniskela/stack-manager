@@ -33,6 +33,7 @@ const LABELS: Record<string, string> = {
   'wud.connection_saved': 'WUD connection saved',
   'wud.connection_removed': 'WUD connection removed',
   'wud.stack_binding_updated': 'Stack WUD mapping updated',
+  'wud.reconciliation_rules_saved': 'WUD matching evidence updated',
   'wud.pull_request_created': 'Image update pull request created',
   'wud.pull_request_merged': 'Image update pull request merged',
   'wud.pull_request_rebased': 'Image update pull request rebased',

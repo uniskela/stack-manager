@@ -9,6 +9,7 @@ type Params = { workspaceId: string };
 const request = z
   .strictObject({
     confirmChoice: z.literal(true).optional(),
+    expectedRevision: z.uuid().optional(),
     mappings: z
       .array(
         z.strictObject({
@@ -42,5 +43,6 @@ export const POST = defineRoute<Params, z.infer<typeof request>>(
       body.mappings,
       session.user.id,
       body.confirmChoice,
+      body.expectedRevision,
     ),
 );

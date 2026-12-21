@@ -8,6 +8,7 @@ const ALL_ACTIONS: Record<AuditAction, true> = {
   'wud.connection_saved': true,
   'wud.connection_removed': true,
   'wud.stack_binding_updated': true,
+  'wud.reconciliation_rules_saved': true,
   'wud.pull_request_created': true,
   'wud.pull_request_merged': true,
   'wud.pull_request_rebased': true,

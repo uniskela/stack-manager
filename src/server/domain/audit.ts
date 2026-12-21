@@ -2,6 +2,7 @@ export type AuditAction =
   | 'wud.connection_saved'
   | 'wud.connection_removed'
   | 'wud.stack_binding_updated'
+  | 'wud.reconciliation_rules_saved'
   | 'wud.pull_request_created'
   | 'wud.pull_request_merged'
   | 'wud.pull_request_rebased'

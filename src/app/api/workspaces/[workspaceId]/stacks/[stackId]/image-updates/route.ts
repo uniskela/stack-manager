@@ -6,6 +6,7 @@ const binding = z
   .object({
     watcher: z.string().trim().min(1).max(128),
     project: z.string().trim().min(1).max(128),
+    expectedRevision: z.uuid().nullable().optional(),
   })
   .strict();
 
@@ -16,8 +17,15 @@ export const GET = defineRoute<Params>({ auth: 'user' }, async ({ container, par
 export const PUT = defineRoute<Params, z.infer<typeof binding>>(
   { auth: 'user', body: binding },
   async ({ container, params, session, body }) => {
-    await container.imageUpdates.setBinding(params.workspaceId, params.stackId, body, session.user.id);
-    return { binding: body };
+    const { expectedRevision, ...target } = body;
+    await container.imageUpdates.setBinding(
+      params.workspaceId,
+      params.stackId,
+      target,
+      session.user.id,
+      expectedRevision,
+    );
+    return { binding: target };
   },
 );
 
