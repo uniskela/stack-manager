@@ -4,13 +4,15 @@ import * as reposRoute from '@/app/api/workspaces/[workspaceId]/repositories/rou
 import * as credentialSecretRoute from '@/app/api/workspaces/[workspaceId]/credentials/[credentialId]/secret/route';
 import * as wudConnection from '@/app/api/workspaces/[workspaceId]/image-updates/route';
 import * as wudMappings from '@/app/api/workspaces/[workspaceId]/image-updates/mappings/route';
+import * as wudReport from '@/app/api/workspaces/[workspaceId]/image-updates/reconciliation/route';
 import * as stackUpdates from '@/app/api/workspaces/[workspaceId]/stacks/[stackId]/image-updates/route';
 import { sessionCookieName } from '@/server/http/cookies';
 import { gitServerOverrides, startGitServer } from '../support/git-server';
 import { call } from '../support/http';
-import { WUD_REFRESH_JOB } from '@/server/application/image-update-service';
+import { WUD_RECONCILE_JOB, WUD_REFRESH_JOB } from '@/server/application/image-update-service';
 import { AppError } from '@/server/domain/errors';
 import { openSqlite } from '@/server/persistence/sqlite/database';
+import { createSqliteRepositories } from '@/server/persistence/sqlite/repositories';
 import type { WudClient } from '@/server/providers/wud/client';
 import type { WudPartialObservation } from '@/shared/wud-snapshot';
 
@@ -99,6 +101,8 @@ describe('WUD connections', () => {
       workspaceId: workspace.id,
       revision: connection.revision,
     });
+    expect(await worker.runOnce()).toBe(true);
+    expect(await imageUpdates.reconciliation(workspace.id)).toMatchObject({ status: 'current' });
     await worker.runOnce();
     expect(read).toHaveBeenCalledTimes(2);
     expect(read.mock.calls[1]?.[1]).toBe(token);
@@ -132,6 +136,50 @@ describe('WUD connections', () => {
       stored.close();
     }
   });
+
+  it('retries an expired report lease and refreshes stale observations without invoking publication', async () => {
+    const read = vi.fn<WudClient['read']>().mockResolvedValue({ rows: [] });
+    h = await createHarness({ overrides: { wudClient: { read } } });
+    const { workspaces, auth, imageUpdates, worker } = h.container;
+    const { user } = await auth.setupAdmin(
+      { username: 'admin', password: 'a random test password' },
+      { ip: null, userAgent: null },
+    );
+    const { id } = await workspaces.create({ name: 'Fixture' }, user.id);
+    const connection = await imageUpdates.configure(
+      id,
+      { baseUrl: 'https://wud.example', token, expectedRevision: null },
+      user.id,
+    );
+    const store = openSqlite(h.config.databasePath);
+    try {
+      const { jobs, wud } = createSqliteRepositories(store.db);
+      const leased = await jobs.claimNext('fixture-owner', h.clock.now(), 1_000, [WUD_RECONCILE_JOB]);
+      expect(leased).not.toBeNull();
+      expect((await imageUpdates.requestReconciliation(id)).jobId).toBe(leased!.id);
+      h.clock.advance(1_001);
+      await expect(imageUpdates.reconcile(leased!, AbortSignal.timeout(5_000))).rejects.toThrow(
+        'lease changed',
+      );
+      expect((await wud.reconciliationInput(id))?.report).toBeNull();
+      expect(await worker.runOnce()).toBe(false);
+      h.clock.advance(10_000);
+      expect(await worker.runOnce()).toBe(true);
+      expect(await imageUpdates.reconciliation(id)).toMatchObject({ status: 'current' });
+      h.clock.advance(31 * 60_000);
+      expect(await imageUpdates.reconciliation(id)).toMatchObject({ status: 'stale' });
+      await imageUpdates.requestReconciliation(id);
+      expect(await worker.runOnce()).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await imageUpdates.reconciliation(id)).toMatchObject({ status: 'current' });
+      expect(await jobs.findLatestByDedupeKey(`${WUD_REFRESH_JOB}:${id}:${connection.revision}`)).toBeNull();
+      for (const table of ['wud_stack_bindings', 'source_drafts', 'deployment_attempts']) {
+        expect(store.db.$client.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+      }
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe('WUD image updates over authenticated routes', () => {
@@ -141,6 +189,10 @@ describe('WUD image updates over authenticated routes', () => {
       git.createRepo('updates.git', ['main']);
       git.commitFiles('updates.git', 'main', {
         'cache/compose.yaml': 'services:\n  cache:\n    image: redis:7.2\n',
+        '.stack-manager/image-updates.json': JSON.stringify({
+          version: 1,
+          automation: { mode: 'publish', author: { name: 'Fixture', email: 'fixture@example.test' } },
+        }),
       });
       const time = new Date().toISOString();
       const rows = [
@@ -220,6 +272,8 @@ describe('WUD image updates over authenticated routes', () => {
       expect(connection.status).toBe(200);
       expect(connection.text).not.toContain(token);
       expect((await call(wudMappings.GET, { params: request.params })).status).toBe(401);
+      expect((await call(wudReport.POST, { method: 'POST', params: request.params })).status).toBe(401);
+      expect((await call(wudReport.GET, request)).json.status).toBe('pending');
       const suggestions = await call(wudMappings.GET, request);
       expect(suggestions.status).toBe(200);
       expect((await imageUpdates.queue(workspaceId)).observationReport).toMatchObject({
@@ -249,10 +303,18 @@ describe('WUD image updates over authenticated routes', () => {
         expect.objectContaining({ id: stackId, unmatched: [] }),
       );
       const mapping = { stackId, watcher: 'local', project: 'wiki' };
+      const expectedRevision = connection.json.connection.revision;
       const save = (mappings: (typeof mapping)[], confirmChoice?: true) =>
-        call(wudMappings.POST, { ...request, method: 'POST', body: { mappings, confirmChoice } });
+        call(wudMappings.POST, {
+          ...request,
+          method: 'POST',
+          body: { mappings, confirmChoice, expectedRevision },
+        });
       const manual = { watcher: 'another-host', project: 'wiki' };
-      expect((await call(stackUpdates.PUT, { ...base, method: 'PUT', body: manual })).status).toBe(200);
+      expect(
+        (await call(stackUpdates.PUT, { ...base, method: 'PUT', body: { ...manual, expectedRevision } }))
+          .status,
+      ).toBe(200);
       expect(
         (await save([mapping, { stackId: cache.id, watcher: 'local', project: 'cache-prod' }])).json.results,
       ).toEqual([
@@ -264,10 +326,13 @@ describe('WUD image updates over authenticated routes', () => {
         expect.objectContaining({ id: stackId, unmatched: ['app'] }),
       );
 
-      expect((await call(stackUpdates.DELETE, { ...base, method: 'DELETE' })).status).toBe(200);
+      expect(
+        (await call(stackUpdates.DELETE, { ...base, method: 'DELETE', body: { expectedRevision } })).status,
+      ).toBe(200);
       const alternate = { ...rows[0]!, watcher: 'alternate-host' };
       read.mockResolvedValueOnce({ rows: [...rows, alternate].map((observation) => ({ observation })) });
       await imageUpdates.requestRefresh(workspaceId);
+      await worker.runOnce(); // Pending reconciliation from the explicit mapping changes.
       await worker.runOnce();
       const scoped = { ...request, path: `/api/test?stackId=${stackId}` };
       expect((await call(wudMappings.GET, scoped)).json.choices).toEqual([
@@ -290,6 +355,57 @@ describe('WUD image updates over authenticated routes', () => {
         suggestions: [],
         linked: { checked: 2, attention: 0 },
       });
+      const stackImage = { stackId, service: 'app', source: 'wud', targetTag: '1.28' } as const;
+      const preview = await h.container.imageUpdateStaging.preview(workspaceId, user.id, [stackImage]);
+      const approval = preview.files[0]?.token;
+      expect(approval).toBeTruthy();
+      expect((await call(stackUpdates.PUT, { ...base, method: 'PUT', body: mapping })).status).toBe(400);
+      expect(
+        (
+          await call(stackUpdates.PUT, {
+            ...base,
+            method: 'PUT',
+            body: { watcher: 'local', project: 'wiki', expectedRevision },
+          })
+        ).status,
+      ).toBe(200);
+      const stage = await h.container.imageUpdateStaging.stage(workspaceId, user.id, [
+        {
+          token: approval!,
+          acknowledgeReview: true,
+        },
+      ]);
+      expect(stage.files[0]?.status).toBe('candidate_changed');
+      const rotated = await call(wudConnection.PUT, {
+        ...request,
+        method: 'PUT',
+        body: {
+          baseUrl: 'https://wud.example',
+          token: 'rotated-fixture-token',
+          expectedRevision: connection.json.connection.revision,
+        },
+      });
+      expect(rotated.status).toBe(200);
+      expect((await imageUpdates.stack(workspaceId, stackId)).bindingHeld).toBe(false);
+      const runAutomatic = vi
+        .spyOn(h.container.imageUpdateStaging, 'runAutomatic')
+        .mockResolvedValue('skipped');
+      while (await worker.runOnce()) {
+        /* Drain reports for the rotated connection and earlier revisions. */
+      }
+      h.clock.advance(31 * 60_000);
+      await imageUpdates.requestReconciliation(workspaceId);
+      while (await worker.runOnce()) {
+        /* Run the stale report, including its read-only refresh. */
+      }
+      expect(await imageUpdates.reconciliation(workspaceId)).toMatchObject({ status: 'current' });
+      expect(runAutomatic).not.toHaveBeenCalled();
+      await imageUpdates.requestRefresh(workspaceId);
+      while (await worker.runOnce()) {
+        /* A normal refresh can still run the existing opt-in automation. */
+      }
+      expect(runAutomatic).toHaveBeenCalledOnce();
+      runAutomatic.mockRestore();
       const file = await source.readFile(workspaceId, stack!.repository.id, '', 'compose.yaml');
       await source.saveDraft(
         workspaceId,
@@ -317,12 +433,14 @@ describe('WUD image updates over authenticated routes', () => {
           return { ...(await readFile(...args)), content: 'services: [' };
         });
         const queue = await imageUpdates.queue(workspaceId);
-        expect(queue.needsSetup).toContainEqual({
-          id: cache.id,
-          name: cache.name,
-          unmatched: [],
-          sourceIssue,
-        });
+        expect(queue.needsSetup).toContainEqual(
+          expect.objectContaining({
+            id: cache.id,
+            name: cache.name,
+            unmatched: [],
+            sourceIssue,
+          }),
+        );
         expect(queue.needsSetup.map((item) => item.id)).not.toContain(stackId);
         expect(queue.inventory.find((item) => item.stackId === stackId)?.images).toEqual(expected);
       }
@@ -332,10 +450,47 @@ describe('WUD image updates over authenticated routes', () => {
       const stale = await call(wudMappings.GET, request);
       expect(stale.status).toBe(409);
       expect(stale.json.error.code).toBe('wud_snapshot_stale');
-      read.mockRejectedValueOnce(new AppError(502, 'wud_auth_failed', 'Fixture token refused.'));
+      read.mockRejectedValue(new AppError(502, 'wud_auth_failed', 'Fixture token refused.'));
       await imageUpdates.requestRefresh(workspaceId);
-      await worker.runOnce();
+      while (await worker.runOnce()) {
+        /* Drain the ready jobs. */
+      }
       expect((await call(wudMappings.GET, request)).json.error.code).toBe('wud_auth_failed');
+      read.mockResolvedValue({ rows: rows.map((observation) => ({ observation })) });
+      const replacement = await call(wudConnection.PUT, {
+        ...request,
+        method: 'PUT',
+        body: {
+          baseUrl: 'https://replacement.example',
+          token,
+          expectedRevision: rotated.json.connection.revision,
+        },
+      });
+      expect(replacement.status).toBe(200);
+      expect((await save([mapping])).status).toBe(409);
+      expect(
+        (await call(stackUpdates.PUT, { ...base, method: 'PUT', body: { ...manual, expectedRevision } }))
+          .status,
+      ).toBe(409);
+      expect((await call(stackUpdates.PUT, { ...base, method: 'PUT', body: manual })).status).toBe(400);
+      expect(
+        (await call(stackUpdates.DELETE, { ...base, method: 'DELETE', body: { expectedRevision } })).status,
+      ).toBe(409);
+      expect(await imageUpdates.stack(workspaceId, stackId)).toMatchObject({
+        binding: { watcher: 'local', project: 'wiki' },
+        bindingHeld: true,
+        bindingRevision: null,
+      });
+      while (await worker.runOnce()) {
+        /* Drain the ready jobs. */
+      }
+      expect((await call(wudReport.GET, request)).json.report.stacks).toContainEqual(
+        expect.objectContaining({
+          stackId,
+          status: 'hold',
+          reason: 'connection_changed',
+        }),
+      );
     } finally {
       await git.close();
     }

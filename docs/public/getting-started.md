@@ -112,9 +112,11 @@ On a stack’s **Image updates** tab, open **Image update setup guide** to conne
 
 For automatic suggestions, create an API token with the `read` scope in WUD 9.9. Enter the HTTPS base URL and token under **Settings → WUD** and choose **Test and save**. Stack Manager reads WUD's stored results every 15 minutes with the worker enabled. **Refresh from WUD** reads those results on demand, and WUD checks registries on its own schedule.
 
-From **Image updates**, choose **Reconcile WUD matches**. Stack Manager checks saved matches and compares the latest WUD snapshot with the fetched Compose files. Review and save new suggestions together. If it needs your input, open the stack and choose **Find WUD matches** to check the Docker host and deployed Compose project. WUD calls the Docker host a watcher. When source or observation data prevents a match, the results explain what to check. Reconciliation preserves saved matches and requires confirmation for new ones.
+Under **Image updates → WUD matches**, choose **Run reconciliation report** to check the whole workspace. Reports also run when you connect WUD, after successful refreshes, and when Git sync changes tracked inputs. The report explains likely matches, unresolved choices and saved matches that need attention. It can identify Swarm stacks using Docker labels that WUD already collects. Running a report preserves saved mappings and Git files.
 
-If the saved data is out of date, follow the link to **WUD settings** and choose **Refresh from WUD** before trying again. If WUD refuses the token, create a new read token in WUD and use **Test and save** to replace it. For other connection failures, check that Stack Manager can reach the configured WUD HTTPS URL.
+Use **Find Compose matches to confirm** to explicitly save Compose matches. For an individual stack, **Find WUD matches** lets you confirm a Docker host and Compose project. WUD calls each host a watcher. Edit a saved match from the stack’s setup guide after confirming that it still points to the intended deployment.
+
+Rotating a token keeps the connection identity. Changing the endpoint or disconnecting and reconnecting keeps your saved choices and places them on hold for review. If you replace the WUD instance at the same URL, open **Replacing the WUD instance?** in **Settings → WUD** and select the new connection identity before saving. If WUD refuses a token, replace it with a read token. For other connection failures, check that Stack Manager can reach the WUD HTTPS URL.
 
 When WUD reports an update without its last registry scan time, the planner asks you to acknowledge that the scan time is unavailable before staging. Results from an old or failed Stack Manager refresh need a new read from WUD.
 

@@ -785,7 +785,9 @@ class SqliteSourceDraftRepository implements SourceDraftRepository {
 
 export function createSqliteRepositories(db: SqliteDb): Repositories {
   return {
-    wud: new SqliteWudRepository(db),
+    wud: new SqliteWudRepository(db, (tx, job) => {
+      new SqliteJobRepository(tx).enqueueSync(job);
+    }),
     deployments: new SqliteDeploymentRepository(db),
     routing: new SqliteDeploymentRoutingRepository(db),
     users: new SqliteUserRepository(db),

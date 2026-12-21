@@ -15,10 +15,10 @@ export default async function ImageUpdateSetupPage({
 }: Readonly<{ params: Promise<{ workspaceId: string; stackId: string }> }>) {
   const { workspaceId, stackId } = await params;
   const { stacks, repositories, imageUpdates, imageUpdateStaging, config } = getContainer();
-  const [stack, settings, binding, workflow] = await Promise.all([
+  const [stack, settings, mapping, workflow] = await Promise.all([
     orNotFound(stacks.get(workspaceId, stackId)),
     imageUpdates.settings(workspaceId),
-    imageUpdates.stackBinding(workspaceId, stackId),
+    imageUpdates.stack(workspaceId, stackId),
     imageUpdateStaging.repositoryWorkflowGuide(workspaceId, stackId).catch(() => undefined),
   ]);
   const { connection, refreshing } = settings;
@@ -57,7 +57,13 @@ export default async function ImageUpdateSetupPage({
       </Section>
       <Section id="wud-mapping" title="2. Match this stack to WUD">
         {connection ? (
-          <StackWudMatch workspaceId={workspaceId} stackId={stackId} binding={binding} />
+          <StackWudMatch
+            workspaceId={workspaceId}
+            stackId={stackId}
+            binding={mapping.binding}
+            bindingHeld={mapping.bindingHeld}
+            connectionRevision={mapping.connectionRevision}
+          />
         ) : (
           <div className="stack">
             <p>Connect WUD above to find a match for this stack.</p>

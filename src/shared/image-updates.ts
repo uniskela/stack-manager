@@ -1,4 +1,5 @@
 import { isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import type { WudIdentityLabels } from './wud-snapshot';
 
 export type WudBinding = { watcher: string; project: string };
 
@@ -46,6 +47,7 @@ export interface WudObservation extends WudBinding {
   candidateTag: string | null;
   changelogUrl?: string;
   digestOnly: boolean;
+  identity?: WudIdentityLabels;
 }
 
 export type WudServiceEvidence =

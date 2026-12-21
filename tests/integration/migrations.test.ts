@@ -42,7 +42,9 @@ describe('migrations', () => {
       'users',
       'workspaces',
       'wud_connections',
+      'wud_reconciliation_state',
       'wud_stack_bindings',
+      'wud_suppressed_stacks',
     ]);
     const jobCols = client
       .prepare('PRAGMA table_info(jobs)')
@@ -101,6 +103,83 @@ describe('migrations', () => {
       upgraded.close();
     }
   });
+
+  it('retains P0 WUD mappings and holds legacy retargets and disconnected choices', async () => {
+    const file = tmpDb();
+    const folder = path.join(path.dirname(file), 'migration-0012');
+    fs.mkdirSync(path.join(folder, 'meta'), { recursive: true });
+    const journal = JSON.parse(fs.readFileSync('drizzle/meta/_journal.json', 'utf8'));
+    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 12);
+    fs.writeFileSync(path.join(folder, 'meta/_journal.json'), JSON.stringify(journal));
+    for (const { tag } of journal.entries)
+      fs.copyFileSync(`drizzle/${tag}.sql`, path.join(folder, `${tag}.sql`));
+    const old = openSqlite(file);
+    try {
+      runMigrations(old.db, folder);
+      old.db.$client.exec(`
+        INSERT INTO workspaces VALUES ('w', 'Connected', 'connected', 1000, 2000),
+                                      ('offline', 'Offline', 'offline', 1000, 2000);
+        INSERT INTO provider_credentials (id, workspace_id, kind, provider_type, label, secret_ciphertext, secret_nonce, secret_key_version, secret_hint, secret_meta, created_at, updated_at)
+          VALUES ('c', 'w', 'image_update', 'wud', 'Fixture', 'fixture', 'fixture', 1, 'fixture', '{}', 1000, 2000);
+        INSERT INTO git_repository_connections (id, workspace_id, name, git_provider_type, remote_url, default_branch, local_clone_path, sync_status, created_at, updated_at)
+          VALUES ('r', 'w', 'Fixture', 'github', 'https://example.test/r.git', 'main', 'repos/r', 'ready', 1000, 2000),
+                 ('o', 'offline', 'Fixture', 'github', 'https://example.test/o.git', 'main', 'repos/o', 'ready', 1000, 2000);
+        INSERT INTO stacks VALUES ('stack', 'w', 'r', 'Fixture', 'fixture', '', 'compose.yaml', 1000, 2000),
+                                  ('old', 'offline', 'o', 'Offline', 'offline', '', 'compose.yaml', 1000, 2000);
+        INSERT INTO wud_connections (workspace_id, revision, base_url, credential_id, observations, last_success_at, last_attempt_at)
+          VALUES ('w', 'legacy-revision', 'https://wud.example.test', 'c', '[]', 1000, 1000);
+        INSERT INTO wud_stack_bindings (stack_id, workspace_id, watcher, project)
+          VALUES ('stack', 'w', 'fixture-host', 'fixture-project'),
+                 ('old', 'offline', 'fixture-host', 'fixture-project');
+      `);
+    } finally {
+      old.close();
+    }
+
+    const upgraded = openSqlite(file);
+    try {
+      runMigrations(upgraded.db);
+      const { wud } = createSqliteRepositories(upgraded.db);
+      expect(await wud.connection('w')).toMatchObject({
+        sourceId: 'legacy-revision',
+        observations: [],
+      });
+      expect(await wud.bindings('w')).toMatchObject([
+        {
+          stackId: 'stack',
+          watcher: 'fixture-host',
+          project: 'fixture-project',
+          sourceId: 'legacy-revision',
+          revision: expect.any(String),
+          sourceCurrent: true,
+          provenance: 'legacy',
+        },
+      ]);
+      expect(await wud.bindings('offline')).toMatchObject([
+        {
+          stackId: 'old',
+          watcher: 'fixture-host',
+          project: 'fixture-project',
+          sourceId: null,
+        },
+      ]);
+      upgraded.db.$client.exec(
+        "UPDATE wud_stack_bindings SET watcher = 'other-host' WHERE stack_id = 'stack'",
+      );
+      expect(await wud.bindings('w')).toMatchObject([
+        {
+          stackId: 'stack',
+          watcher: 'other-host',
+          sourceId: null,
+          sourceCurrent: false,
+          revision: null,
+        },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it('upgrades a populated PR #59 database without changing history and survives reopening', async () => {
     const file = tmpDb();
     const previous = path.join(path.dirname(file), 'previous-migrations');

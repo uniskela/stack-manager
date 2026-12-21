@@ -168,3 +168,48 @@ release makes those diagnostics unavailable until the next successful read by a 
 
 Run `pnpm check`, `pnpm build` and desktop/mobile Playwright qualification against sanitised fixtures.
 Any rollout, deployment, or automatic mapping write enablement remains subject to explicit approval.
+
+## P1 operator evidence and recovery
+
+The report starts with the available Compose and Swarm labels. Sites with repeated project names can supply
+trusted evidence through the authenticated `PUT /api/workspaces/{workspaceId}/image-updates/reconciliation`
+endpoint. Use the current WUD connection revision as `expectedRevision` and send a complete `rules` object.
+An empty array clears that rule category. Supply tracked repository IDs, tracked branch names and exact
+repo-relative Compose paths. Use the watcher values WUD reports.
+
+```json
+{
+  "expectedRevision": "00000000-0000-4000-8000-000000000001",
+  "rules": {
+    "destinations": [
+      {
+        "repositoryId": "00000000-0000-4000-8000-000000000002",
+        "branch": "main",
+        "composePath": "metrics/compose.yaml",
+        "kind": "swarm",
+        "watcher": "host-a",
+        "project": "metrics_stack"
+      }
+    ],
+    "checkouts": [
+      {
+        "repositoryId": "00000000-0000-4000-8000-000000000002",
+        "branch": "main",
+        "watcher": "host-b",
+        "root": "/synthetic/checkout"
+      }
+    ],
+    "clusters": [{ "name": "cluster-a", "watchers": ["host-a", "host-c"] }]
+  }
+}
+```
+
+Supply a checkout rule when one watcher reports a reliable checkout root shared by several tracked stacks.
+Use cluster rules only for watchers verified to belong to the same Swarm cluster. Checkouts and destination
+rules support report discovery only. Confirming a Compose binding still uses the existing explicit editor.
+Swarm discoveries remain advisory and do not feed Git tag suggestions.
+
+The migration preserves legacy observation and mapping columns. An older binary can read the tables but
+cannot enforce connection-scoped holds. Restore the pre-P1 backup before reverting to a binary that lacks
+these checks if connection identity or mappings changed after migration. The new binary holds a binding
+retargeted by an older binary until an operator confirms it.

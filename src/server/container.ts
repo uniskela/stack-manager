@@ -17,7 +17,11 @@ import { GitWorkflowService } from '@/server/application/git-workflow-service';
 import { GitHistoryService } from '@/server/application/git-history-service';
 import { GitWebhookService } from '@/server/application/git-webhook-service';
 import { JobQueue } from '@/server/application/job-queue';
-import { ImageUpdateService, WUD_REFRESH_JOB } from '@/server/application/image-update-service';
+import {
+  ImageUpdateService,
+  WUD_RECONCILE_JOB,
+  WUD_REFRESH_JOB,
+} from '@/server/application/image-update-service';
 import { ImageUpdateStagingService } from '@/server/application/image-update-staging-service';
 import { WudImageUpdatePublication } from '@/server/application/wud-image-update-publication';
 import { WudImageUpdateReview } from '@/server/application/wud-image-update-review';
@@ -272,6 +276,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
 
     const syncLogger = logger.child({ component: 'stacks' });
     const handlers = new Map<string, JobHandler>([
+      [WUD_RECONCILE_JOB, (job, ctx) => imageUpdates.reconcile(job, ctx.signal)],
       [
         WUD_REFRESH_JOB,
         async (job, ctx) => {
@@ -299,20 +304,25 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
             : undefined;
           // Keep stacks in step with the repository. A failure here must not fail the fetch itself.
           const conn = await repos.gitRepositories.findByIdUnscoped(repositoryId);
-          if (!conn?.autoAddStacks) return continuation;
-          try {
-            const result = await stacks.addAll(conn.workspaceId, conn.id, null);
-            if (result.failed.length > 0)
-              syncLogger.warn('some stacks could not be added automatically', {
+          if (conn?.autoAddStacks) {
+            try {
+              const result = await stacks.addAll(conn.workspaceId, conn.id, null);
+              if (result.failed.length > 0)
+                syncLogger.warn('some stacks could not be added automatically', {
+                  repositoryId,
+                  failed: result.failed.length,
+                });
+            } catch (error) {
+              syncLogger.warn('automatic stack registration failed', {
                 repositoryId,
-                failed: result.failed.length,
+                error: safeErrorMessage(error),
               });
-          } catch (error) {
-            syncLogger.warn('automatic stack registration failed', {
-              repositoryId,
-              error: safeErrorMessage(error),
-            });
+            }
           }
+          if (conn)
+            await imageUpdates.sourceChanged(conn.workspaceId).catch(() => {
+              syncLogger.warn('Could not schedule WUD reconciliation.', { repositoryId });
+            });
           return continuation;
         },
       ],

@@ -26,7 +26,7 @@ export default async function StackImageUpdatesPage({
     imageUpdates.stack(workspaceId, stackId),
     imageUpdateStaging.usesRepositoryWorkflow(workspaceId, stackId).catch(() => false),
   ]);
-  const { connected, binding, images, sourceStatus, stackName } = view;
+  const { connected, binding, bindingHeld, images, sourceStatus, stackName } = view;
   const setup = `/w/${workspaceId}/stacks/${stackId}/image-updates/setup`;
   return (
     <div className="stack">
@@ -63,7 +63,13 @@ export default async function StackImageUpdatesPage({
       ) : null}
       {connected || binding ? (
         <Section id="wud-mapping" title="Match this stack to WUD">
-          <StackWudMatch workspaceId={workspaceId} stackId={stackId} binding={binding} />
+          <StackWudMatch
+            workspaceId={workspaceId}
+            stackId={stackId}
+            binding={binding}
+            bindingHeld={bindingHeld}
+            connectionRevision={view.connectionRevision}
+          />
         </Section>
       ) : null}
     </div>

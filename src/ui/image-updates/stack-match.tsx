@@ -7,12 +7,21 @@ export function StackWudMatch({
   workspaceId,
   stackId,
   binding,
-}: Readonly<{ workspaceId: string; stackId: string; binding: WudBinding | null }>) {
+  bindingHeld = false,
+  connectionRevision,
+}: Readonly<{
+  workspaceId: string;
+  stackId: string;
+  binding: WudBinding | null;
+  bindingHeld?: boolean;
+  connectionRevision: string | null;
+}>) {
   return (
     <div className="stack">
       {binding ? (
         <p>
-          Using WUD project <code>{binding.project}</code> on Docker host <code>{binding.watcher}</code>.
+          {bindingHeld ? 'Saved WUD project ' : 'Using WUD project '}
+          <code>{binding.project}</code> on Docker host <code>{binding.watcher}</code>.
         </p>
       ) : (
         <>
@@ -27,6 +36,15 @@ export function StackWudMatch({
           </p>
         </>
       )}
+      {bindingHeld ? (
+        <p>
+          Check the{' '}
+          <Link href={`/w/${workspaceId}/stacks/image-updates#wud-matches`}>
+            workspace reconciliation report
+          </Link>{' '}
+          before saving this match again.
+        </p>
+      ) : null}
       <details className="narrow">
         <summary>{binding ? 'Edit WUD match' : 'Enter WUD details manually'}</summary>
         <WudBindingForm
@@ -34,6 +52,7 @@ export function StackWudMatch({
           workspaceId={workspaceId}
           stackId={stackId}
           binding={binding}
+          connectionRevision={connectionRevision}
         />
       </details>
     </div>

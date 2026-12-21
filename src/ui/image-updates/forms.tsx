@@ -49,6 +49,7 @@ export function WudConnectionForm({
   const endpoint = `/api/workspaces/${workspaceId}/image-updates`;
   const [url, setUrl] = useState(connection?.baseUrl ?? '');
   const [token, setToken] = useState('');
+  const [replaceSource, setReplaceSource] = useState(false);
   const [saved, setSaved] = useState(false);
   const { busy, error, run } = useImageUpdateAction();
 
@@ -58,10 +59,16 @@ export function WudConnectionForm({
     void run(async () => {
       await api(endpoint, {
         method: 'PUT',
-        body: { baseUrl: url, token, expectedRevision: connection?.revision ?? null },
+        body: {
+          baseUrl: url,
+          token,
+          expectedRevision: connection?.revision ?? null,
+          ...(replaceSource ? { replaceSource: true } : {}),
+        },
       });
       setSaved(true);
       setToken('');
+      setReplaceSource(false);
     });
   }
 
@@ -87,6 +94,19 @@ export function WudConnectionForm({
         autoComplete="new-password"
         hint="Create an API token with the read scope in WUD."
       />
+      {connection ? (
+        <details>
+          <summary>Replacing the WUD instance?</summary>
+          <label>
+            <input
+              type="checkbox"
+              checked={replaceSource}
+              onChange={(e) => setReplaceSource(e.target.checked)}
+            />{' '}
+            Use a new connection identity. Existing mappings will need review.
+          </label>
+        </details>
+      ) : null}
       <div className="actions">
         <Button type="submit" variant="primary" loading={busy}>
           Test and save
@@ -177,10 +197,12 @@ export function WudBindingForm({
   workspaceId,
   stackId,
   binding,
+  connectionRevision,
 }: Readonly<{
   workspaceId: string;
   stackId: string;
   binding: WudBinding | null;
+  connectionRevision: string | null;
 }>) {
   const [watcher, setWatcher] = useState(binding?.watcher ?? '');
   const [project, setProject] = useState(binding?.project ?? '');
@@ -192,7 +214,10 @@ export function WudBindingForm({
     e.preventDefault();
     setMessage(null);
     void run(async () => {
-      await api(endpoint, { method: 'PUT', body: { watcher, project } });
+      await api(endpoint, {
+        method: 'PUT',
+        body: { watcher, project, expectedRevision: connectionRevision },
+      });
       setMessage('Stack mapping saved.');
     });
   }
@@ -225,7 +250,7 @@ export function WudBindingForm({
             onClick={() => {
               setMessage(null);
               void run(async () => {
-                await api(endpoint, { method: 'DELETE' });
+                await api(endpoint, { method: 'DELETE', body: { expectedRevision: connectionRevision } });
                 setWatcher('');
                 setProject('');
                 setMessage('Stack mapping removed.');

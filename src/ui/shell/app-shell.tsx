@@ -192,8 +192,9 @@ function WorkspaceSwitcher({ current, workspaces }: { current: WorkspaceRef; wor
   return (
     // Keyed by workspace so the list closes after switching (the shell persists across navigation).
     <details key={current.id} className="ws-switcher">
-      <summary className="ws-current" aria-label={`Workspace: ${current.name}. Switch workspace`}>
+      <summary className="ws-current">
         {label}
+        <span className="visually-hidden">Switch workspace</span>
         <ChevronsUpDown className="icon muted" aria-hidden="true" />
       </summary>
       <ul className="ws-list">

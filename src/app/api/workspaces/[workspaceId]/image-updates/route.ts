@@ -8,6 +8,7 @@ const connection = z
     baseUrl: z.string().trim().min(1).max(2048),
     token: z.string().min(1).max(4096),
     expectedRevision: revision.nullable(),
+    replaceSource: z.literal(true).optional(),
   })
   .strict();
 const removal = z.object({ expectedRevision: revision }).strict();

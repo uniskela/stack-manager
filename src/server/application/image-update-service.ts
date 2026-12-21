@@ -8,6 +8,7 @@ import {
   type WudMappingSaveResult,
 } from '@/shared/image-updates';
 import { wudServiceEvidence } from '@/shared/wud-snapshot';
+import type { WudReconciliationRules, WudReconciliationView } from '@/shared/wud-reconciliation';
 import type { Clock } from '@/server/domain/clock';
 import { ConflictError, isAppError, NotFoundError, ValidationError } from '@/server/domain/errors';
 import type { Job } from '@/server/domain/job';
@@ -20,10 +21,18 @@ import type { JobQueue } from './job-queue';
 import type { StackRepository, WorkspaceRepository } from './ports';
 import { readConcurrently } from './read-concurrently';
 import type { SourceService } from './source-service';
-import type { WudConnection, WudRepository } from './wud-ports';
+import { evaluateWudIdentity, savedComposeConflicts } from './wud-identity';
+import {
+  wudReconciliationKey,
+  type WudConnection,
+  type WudReconciliationInput,
+  type WudRepository,
+  type WudStackBinding,
+} from './wud-ports';
 import { summarizeWudInventory, summarizeWudSnapshot, type WudStackInventory } from './wud-reconciliation';
 
 export const WUD_REFRESH_JOB = 'wud_refresh';
+export const WUD_RECONCILE_JOB = 'wud_reconcile';
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const CREDENTIAL = { kind: 'image_update', providerType: 'wud' } as const;
 
@@ -68,7 +77,7 @@ export class ImageUpdateService {
 
   async configure(
     workspaceId: string,
-    input: { baseUrl: string; token: string; expectedRevision: string | null },
+    input: { baseUrl: string; token: string; expectedRevision: string | null; replaceSource?: boolean },
     actorUserId: string,
   ) {
     await this.#requireWorkspace(workspaceId);
@@ -85,12 +94,20 @@ export class ImageUpdateService {
       baseUrl,
       credentialId: credential.id,
       revision: this.newId(),
+      sourceId: this.newId(),
+      snapshotId: this.newId(),
       observations,
       lastSuccessAt: now,
       lastAttemptAt: now,
       lastError: null,
     };
-    await this.repo.saveConnection(connection, credential, input.expectedRevision);
+    await this.repo.saveConnection(
+      connection,
+      credential,
+      input.expectedRevision,
+      this.#reconcileRequest(connection),
+      input.replaceSource,
+    );
     await this.audit.record({
       action: 'wud.connection_saved',
       actorUserId,
@@ -126,6 +143,11 @@ export class ImageUpdateService {
       throw new Error('Invalid WUD refresh job');
     const connection = await this.repo.connection(workspaceId);
     if (connection?.revision !== revision) return false;
+    return this.#readObservations(connection, signal, true);
+  }
+
+  async #readObservations(connection: WudConnection, signal: AbortSignal, scheduleReport: boolean) {
+    const { workspaceId, revision } = connection;
     const attemptedAt = this.clock.now();
     let observations;
     try {
@@ -143,7 +165,147 @@ export class ImageUpdateService {
       });
       throw new Error('WUD refresh failed.');
     }
-    return this.repo.recordRefresh(workspaceId, revision, attemptedAt, { observations });
+    return this.repo.recordRefresh(workspaceId, revision, attemptedAt, {
+      observations,
+      snapshotId: this.newId(),
+      reconcile: scheduleReport ? this.#reconcileRequest(connection) : undefined,
+    });
+  }
+
+  async requestReconciliation(workspaceId: string) {
+    if (!this.workerEnabled) throw new ConflictError('The background worker is disabled.');
+    const connection = await this.repo.connection(workspaceId);
+    if (!connection) throw new NotFoundError('WUD connection not found.');
+    const { job } = await this.jobs.enqueue(
+      WUD_RECONCILE_JOB,
+      { workspaceId, revision: connection.revision },
+      {
+        dedupeKey: this.#reconcileKey(connection),
+        followUpIfRunning: true,
+        maxAttempts: 3,
+      },
+    );
+    return { jobId: job.id };
+  }
+
+  async sourceChanged(workspaceId: string) {
+    const input = this.workerEnabled ? await this.repo.reconciliationInput(workspaceId) : null;
+    if (input && input.reportKey !== wudReconciliationKey(input))
+      await this.requestReconciliation(workspaceId);
+  }
+
+  async reconciliation(workspaceId: string): Promise<WudReconciliationView> {
+    await this.#requireWorkspace(workspaceId);
+    const input = await this.repo.reconciliationInput(workspaceId);
+    if (!input) return { status: 'disconnected', report: null, readError: null };
+    const job = await this.jobs.latestFor(this.#reconcileKey(input.connection));
+    const report = input.report;
+    const readError = input.connection.lastError;
+    if (job?.status === 'pending' || job?.status === 'running')
+      return { status: 'pending', report, readError };
+    if (
+      report &&
+      input.reportKey === wudReconciliationKey(input) &&
+      !isStaleSnapshot(input.connection, this.clock.now())
+    )
+      return { status: 'current', report, readError };
+    if (job?.status === 'failed' || job?.status === 'dead') return { status: 'failed', report, readError };
+    return { status: report ? 'stale' : 'waiting', report, readError };
+  }
+
+  async reconcile(job: Job, signal: AbortSignal) {
+    const { workspaceId, revision } = job.payload;
+    if (typeof workspaceId !== 'string' || typeof revision !== 'string')
+      throw new Error('Invalid WUD reconciliation job');
+    let input = await this.repo.reconciliationInput(workspaceId);
+    if (input?.connection.revision !== revision) return;
+    signal.throwIfAborted();
+    if (isStaleSnapshot(input.connection, this.clock.now())) {
+      if (!(await this.#readObservations(input.connection, signal, false))) return;
+      input = await this.repo.reconciliationInput(workspaceId);
+      if (input?.connection.revision !== revision) return;
+    }
+    const { connection, rules, stacks } = input;
+    const key = wudReconciliationKey(input);
+    // Retry read failures at the same Git head, while caching known unavailable source.
+    if (input.reportKey === key && !input.report?.sourceReadFailures) return;
+    const reads = await readConcurrently(stacks, 8, async (stack) => {
+      signal.throwIfAborted();
+      let readFailed = false;
+      const file = stack.head
+        ? await this.#readImages(stack).catch(() => {
+            readFailed = true;
+            return null;
+          })
+        : null;
+      signal.throwIfAborted();
+      if (file && file.commitSha !== stack.head)
+        throw new Error('Tracked Git source changed during reconciliation.');
+      const services = file?.images?.flatMap(({ name, image }) => {
+        const repository = image ? imageReference(image)?.repository : null;
+        return repository ? [{ name, repository }] : [];
+      });
+      return {
+        readFailed,
+        source: { ...stack, stackId: stack.id, stackName: stack.name, services: services ?? null },
+      };
+    });
+    signal.throwIfAborted();
+    const report = evaluateWudIdentity(
+      connection.sourceId,
+      connection.observations,
+      reads.map(({ source }) => source),
+      rules,
+      this.clock.now(),
+    );
+    report.sourceReadFailures = reads.filter(({ readFailed }) => readFailed).length;
+    if (!(await this.repo.saveReconciliation(workspaceId, key, report, job, this.clock.now())))
+      throw new Error('WUD reconciliation inputs or the worker lease changed.');
+  }
+
+  async saveReconciliationRules(
+    workspaceId: string,
+    expectedRevision: string,
+    rules: WudReconciliationRules,
+    actorUserId: string,
+  ) {
+    const input = await this.repo.reconciliationInput(workspaceId);
+    if (input?.connection.revision !== expectedRevision)
+      throw new ConflictError('The WUD connection changed.');
+    const hasScope = (rule: { repositoryId: string; branch: string; composePath?: string }) =>
+      input.stacks.some(
+        (stack) =>
+          stack.repositoryId === rule.repositoryId &&
+          stack.branch === rule.branch &&
+          (rule.composePath === undefined || stack.composePath === rule.composePath),
+      );
+    if (![...rules.destinations, ...rules.checkouts].every(hasScope))
+      throw new ValidationError('Select a repository, branch and Compose path tracked in this workspace.');
+    const watchers = rules.clusters.flatMap((cluster) => cluster.watchers);
+    if (
+      new Set(watchers).size !== watchers.length ||
+      new Set(rules.clusters.map((cluster) => cluster.name)).size !== rules.clusters.length
+    )
+      throw new ValidationError('Each Swarm cluster and watcher must be listed once.');
+    if (
+      !(await this.repo.saveReconciliationRules(
+        workspaceId,
+        expectedRevision,
+        input.rulesRevision,
+        this.newId(),
+        rules,
+        this.#reconcileRequest(input.connection),
+      ))
+    )
+      throw new ConflictError('The WUD connection changed.');
+    await this.audit.record({
+      action: 'wud.reconciliation_rules_saved',
+      actorUserId,
+      workspaceId,
+      entityType: 'workspace',
+      entityId: workspaceId,
+    });
+    return { saved: true };
   }
 
   start(logger: Pick<Logger, 'warn'>): void {
@@ -174,24 +336,53 @@ export class ImageUpdateService {
 
   async stack(workspaceId: string, stackId: string) {
     const stack = await this.#requireStack(workspaceId, stackId);
-    const [connection, binding] = await Promise.all([
-      this.repo.connection(workspaceId),
-      this.stackBinding(workspaceId, stackId),
-    ]);
-    return { connected: connection !== null, ...(await this.#inventory(stack, binding, connection)) };
+    const input = await this.repo.reconciliationInput(workspaceId);
+    const connection = input?.connection ?? null;
+    const scopedStack = input?.stacks.find(({ id }) => id === stackId);
+    const binding = scopedStack?.binding ?? (input ? null : await this.stackBinding(workspaceId, stackId));
+    const inventory = await this.#inventory(
+      scopedStack ?? stack,
+      binding,
+      connection,
+      undefined,
+      !!(
+        scopedStack &&
+        input &&
+        binding &&
+        !savedComposeConflicts(input.connection.observations, input.rules)(binding, scopedStack)
+      ),
+    );
+    return { connected: connection !== null, connectionRevision: connection?.revision ?? null, ...inventory };
   }
 
-  async stackBinding(workspaceId: string, stackId: string): Promise<WudBinding | null> {
+  private async stackBinding(workspaceId: string, stackId: string): Promise<WudStackBinding | null> {
     const bindings = await this.repo.bindings(workspaceId);
-    return bindingView(bindings.find((row) => row.stackId === stackId) ?? null);
+    return bindings.find((row) => row.stackId === stackId) ?? null;
   }
 
-  async setBinding(workspaceId: string, stackId: string, binding: WudBinding | null, actorUserId: string) {
+  async setBinding(
+    workspaceId: string,
+    stackId: string,
+    binding: WudBinding | null,
+    actorUserId: string,
+    expectedRevision?: string | null,
+  ) {
     await this.#requireStack(workspaceId, stackId);
     if (binding && (!WUD_IDENTIFIER.test(binding.watcher) || !WUD_IDENTIFIER.test(binding.project)))
       throw new ValidationError('Enter a WUD watcher and Docker Compose project name.');
-    await this.repo.setBinding(workspaceId, stackId, binding);
-    await this.#auditBinding(workspaceId, stackId, actorUserId, binding !== null);
+    const connection = await this.repo.connection(workspaceId);
+    if (expectedRevision !== undefined && (connection?.revision ?? null) !== expectedRevision)
+      throw new ConflictError('The WUD connection changed. Reload the mapping before saving.');
+    const changed = await this.repo.setBinding(
+      workspaceId,
+      stackId,
+      binding,
+      this.newId(),
+      connection?.revision ?? null,
+      this.clock.now(),
+      connection ? this.#reconcileRequest(connection) : undefined,
+    );
+    if (changed) await this.#auditBinding(workspaceId, stackId, actorUserId, binding !== null);
   }
 
   async #auditBinding(workspaceId: string, stackId: string, actorUserId: string, configured: boolean) {
@@ -206,8 +397,10 @@ export class ImageUpdateService {
   }
 
   async discoverMappings(workspaceId: string, choiceStackId?: string) {
-    const { inputs, sources, bindings, stacks, connection, now } = await this.#mappingSources(workspaceId);
+    const { inputs, sources, bindings, stacks, connection, now, reconciliation } =
+      await this.#mappingSources(workspaceId);
     const snapshot = connection.observations;
+    const connectionRevision = connection.revision;
     const observations = wudServiceEvidence(snapshot);
     const discovery = discoverWudMappings(inputs, bindings, observations, now, choiceStackId);
     const sourcesByStack = new Map(sources.map(({ stack, file }) => [stack.id, file]));
@@ -234,11 +427,11 @@ export class ImageUpdateService {
     }
     if (choiceStackId) {
       if (!stacks.some(({ id }) => id === choiceStackId)) throw new NotFoundError('Stack not found.');
-      return { ...discovery, linked: null };
+      return { ...discovery, linked: null, connectionRevision };
     }
-    const inventory = await this.#boundInventory(stacks, bindings, connection, observations);
+    const inventory = await this.#boundInventory(reconciliation);
     const attention = inventory.filter((stack) => this.#mappingNeedsAttention(stack)).length;
-    return { ...discovery, linked: { checked: inventory.length, attention } };
+    return { ...discovery, linked: { checked: inventory.length, attention }, connectionRevision };
   }
 
   async saveDiscoveredMappings(
@@ -246,8 +439,11 @@ export class ImageUpdateService {
     selected: readonly WudMappingSelection[],
     actorUserId: string,
     confirmChoice = false,
+    expectedRevision?: string,
   ): Promise<WudMappingSaveResult> {
     const { sources, inputs, bindings, connection, now } = await this.#mappingSources(workspaceId);
+    if (expectedRevision && connection.revision !== expectedRevision)
+      throw new ConflictError('The WUD connection changed. Find matches again before saving.');
     const choiceStackId = confirmChoice && selected.length === 1 ? selected[0]?.stackId : undefined;
     const { suggestions, choices } = discoverWudMappings(
       inputs,
@@ -272,6 +468,9 @@ export class ImageUpdateService {
             connection,
             { ...source.stack, commitSha: source.file.commitSha },
             { watcher, project },
+            this.newId(),
+            this.clock.now(),
+            this.#reconcileRequest(connection),
           );
           return { stackId, status: saved ? 'saved' : 'changed' };
         } catch {
@@ -290,13 +489,13 @@ export class ImageUpdateService {
 
   async #mappingSources(workspaceId: string) {
     await this.#requireWorkspace(workspaceId);
-    const [connection, bindings, stacks] = await Promise.all([
-      this.repo.connection(workspaceId),
-      this.repo.bindings(workspaceId),
-      this.stacks.list(workspaceId),
-    ]);
+    const reconciliation = await this.repo.reconciliationInput(workspaceId);
+    const connection = reconciliation?.connection ?? null;
     const now = this.clock.now();
     requireFreshMappingSnapshot(connection, now);
+    if (!reconciliation) throw new ConflictError('Connect WUD before finding stack matches.');
+    const { stacks } = reconciliation;
+    const bindings = stacks.flatMap(({ binding }) => (binding ? [binding] : []));
     const linked = new Set(bindings.map(({ stackId }) => stackId));
     const unbound = stacks.filter(({ id }) => !linked.has(id));
     const sources = await readConcurrently(unbound, 8, async (stack) => ({
@@ -308,20 +507,23 @@ export class ImageUpdateService {
       stackName: stack.name,
       images: file?.images ?? [],
     }));
-    return { inputs, sources, bindings, stacks, connection, now };
+    return {
+      inputs,
+      sources,
+      bindings: bindings.filter((binding) => binding.sourceId === connection.sourceId),
+      stacks,
+      connection,
+      now,
+      reconciliation,
+    };
   }
 
   async queue(workspaceId: string) {
     await this.#requireWorkspace(workspaceId);
-    const [connection, bindings, stacks] = await Promise.all([
-      this.repo.connection(workspaceId),
-      this.repo.bindings(workspaceId),
-      this.stacks.list(workspaceId),
-    ]);
-    const observations = connection ? wudServiceEvidence(connection.observations) : [];
-    const inventory = connection
-      ? await this.#boundInventory(stacks, bindings, connection, observations)
-      : [];
+    const input = await this.repo.reconciliationInput(workspaceId);
+    const connection = input?.connection ?? null;
+    const stacks = input?.stacks ?? (await this.stacks.list(workspaceId));
+    const inventory = input ? await this.#boundInventory(input) : [];
     const inventoryByStack = new Map(inventory.map((entry) => [entry.stackId, entry]));
     const allStacks = stacks.map(({ id, name }) => ({ id, name }));
     const needsSetup = allStacks.flatMap((stack) => {
@@ -330,7 +532,7 @@ export class ImageUpdateService {
         entry?.images.filter((image) => image.status === 'unmatched').map((image) => image.name) ?? [];
       if (entry && !this.#mappingNeedsAttention(entry)) return [];
       const sourceIssue = entry && entry.sourceStatus !== 'ready' ? entry.sourceStatus : null;
-      return [{ ...stack, unmatched, sourceIssue }];
+      return [{ ...stack, unmatched, sourceIssue, bindingHeld: entry?.bindingHeld ?? false }];
     });
     return {
       connected: Boolean(connection),
@@ -344,47 +546,59 @@ export class ImageUpdateService {
   }
 
   #mappingNeedsAttention(stack: WudStackInventory) {
-    return stack.sourceStatus !== 'ready' || stack.images.some(({ status }) => status === 'unmatched');
+    return (
+      stack.bindingHeld ||
+      stack.sourceStatus !== 'ready' ||
+      stack.images.some(({ status }) => status === 'unmatched')
+    );
   }
 
-  #boundInventory(
-    stacks: Stack[],
-    bindings: Awaited<ReturnType<WudRepository['bindings']>>,
-    connection: WudConnection,
-    observations: ReturnType<typeof wudServiceEvidence>,
-  ) {
-    const byStackId = new Map(bindings.map((binding) => [binding.stackId, binding]));
+  #boundInventory({ stacks, connection, rules }: WudReconciliationInput) {
+    const observations = wudServiceEvidence(connection.observations);
+    const conflicts = savedComposeConflicts(connection.observations, rules);
     return readConcurrently(
-      stacks.filter(({ id }) => byStackId.has(id)),
+      stacks.filter(({ binding }) => binding !== null),
       8,
       (stack) => {
-        const binding = byStackId.get(stack.id) ?? null;
-        return this.#inventory(stack, binding, connection, observations).catch((): WudStackInventory => ({
-          stackId: stack.id,
-          stackName: stack.name,
-          binding: bindingView(binding),
-          sourceStatus: 'unavailable',
-          images: [],
-        }));
+        const { binding } = stack;
+        return this.#inventory(
+          stack,
+          binding,
+          connection,
+          observations,
+          !!binding && !conflicts(binding, stack),
+        );
       },
     );
   }
 
   async #inventory(
     stack: Stack,
-    binding: WudBinding | null,
+    binding: WudStackBinding | null,
     connection: WudConnection | null,
     observations = connection ? wudServiceEvidence(connection.observations) : [],
+    identityConsistent = false,
   ): Promise<WudStackInventory> {
-    const file = await this.#readImages(stack);
+    const file = await this.#readImages(stack).catch(() => null);
     const parsedStatus = file?.images ? 'ready' : 'invalid';
     const sourceStatus = file ? parsedStatus : 'unavailable';
     const now = this.clock.now();
-    const activeBinding = connection ? binding : null;
+    const activeBinding =
+      identityConsistent && connection && binding?.sourceCurrent && binding.sourceId === connection.sourceId
+        ? binding
+        : null;
     const images = file?.images
       ? matchImageUpdates(file.images, activeBinding, observations, now, isStaleSnapshot(connection, now))
       : [];
-    return { stackId: stack.id, stackName: stack.name, binding: bindingView(binding), sourceStatus, images };
+    return {
+      stackId: stack.id,
+      stackName: stack.name,
+      binding: bindingView(binding),
+      sourceStatus,
+      images,
+      bindingHeld: !!binding && !activeBinding,
+      bindingRevision: activeBinding?.revision ?? null,
+    };
   }
 
   async #readImages(stack: Stack) {
@@ -439,6 +653,25 @@ export class ImageUpdateService {
         maxAttempts: 3,
       },
     );
+  }
+
+  #reconcileRequest(connection: Pick<WudConnection, 'workspaceId' | 'revision'>) {
+    const { workspaceId, revision } = connection;
+    return this.workerEnabled
+      ? this.jobs.prepare(
+          WUD_RECONCILE_JOB,
+          { workspaceId, revision },
+          {
+            dedupeKey: this.#reconcileKey(connection),
+            followUpIfRunning: true,
+            maxAttempts: 3,
+          },
+        )
+      : undefined;
+  }
+
+  #reconcileKey({ workspaceId, revision }: Pick<WudConnection, 'workspaceId' | 'revision'>) {
+    return `${WUD_RECONCILE_JOB}:${workspaceId}:${revision}`;
   }
 
   #dedupeKey({ workspaceId, revision }: Pick<WudConnection, 'workspaceId' | 'revision'>): string {

@@ -64,6 +64,8 @@ function arrange(stacks: Stack[], policies: Record<string, FileView>) {
       stackId: id,
       stackName: name,
       binding: { watcher: 'local', project: name },
+      bindingHeld: false,
+      bindingRevision: id,
       sourceStatus: 'ready',
       images: [suggestion('app')],
     })),

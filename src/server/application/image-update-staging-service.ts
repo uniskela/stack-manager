@@ -42,7 +42,10 @@ import {
 
 type PreviewFile = ImageUpdatePreview['files'][number];
 type StageFile = ImageUpdateStageResult['files'][number];
-type StageEdit = Pick<ImageUpdateIntent, 'service' | 'source' | 'targetTag'> & { scanTimeUnavailable?: true };
+type StageEdit = Pick<ImageUpdateIntent, 'service' | 'source' | 'targetTag'> & {
+  scanTimeUnavailable?: true;
+  bindingRevision?: string;
+};
 type SelectedImage = NonNullable<ReturnType<typeof inspectStackImages>>[number];
 type ChangelogCatalog = ReturnType<typeof readWudChangelogCatalog>;
 type StageRequest = { token: string; acknowledgeReview: boolean };
@@ -373,8 +376,11 @@ export class ImageUpdateStagingService {
         service,
         source,
         targetTag,
-        ...(source === 'wud' && suggestions.get(service)?.scanTimeUnavailable
-          ? { scanTimeUnavailable: true as const }
+        ...(source === 'wud'
+          ? {
+              bindingRevision: suggestions.get(service)?.bindingRevision,
+              scanTimeUnavailable: suggestions.get(service)?.scanTimeUnavailable,
+            }
           : {}),
       }));
     const { content, failures } = editComposeImages(committed, edits);
@@ -502,11 +508,16 @@ export class ImageUpdateStagingService {
 
   async #suggestions(stack: Stack, items: ImageUpdateIntent[], policy: ImageUpdatePolicy) {
     if (!policy.sources.wud || !items.some((item) => item.source === 'wud')) {
-      return new Map<string, StackImageUpdate>();
+      return new Map<string, StackImageUpdate & { bindingRevision: string }>();
     }
     const wud = await this.wud.stack(stack.workspaceId, stack.id).catch(() => null);
+    const bindingRevision = wud?.bindingRevision;
     return new Map(
-      wud?.images.filter((image) => image.status === 'available').map((image) => [image.name, image]),
+      bindingRevision
+        ? wud.images
+            .filter((image) => image.status === 'available')
+            .map((image) => [image.name, { ...image, bindingRevision }])
+        : [],
     );
   }
 
@@ -613,14 +624,17 @@ export class ImageUpdateStagingService {
     const wudEdits = edits.filter((edit) => edit.source === 'wud');
     if (!wudEdits.length) return true;
     const view = await this.wud.stack(stack.workspaceId, stack.id);
-    return wudEdits.every((edit) =>
-      view.images.some(
-        (image) =>
-          image.name === edit.service &&
-          image.status === 'available' &&
-          image.candidateTag === edit.targetTag &&
-          (!image.scanTimeUnavailable || edit.scanTimeUnavailable === true),
-      ),
+    return wudEdits.every(
+      (edit) =>
+        !!edit.bindingRevision &&
+        view.bindingRevision === edit.bindingRevision &&
+        view.images.some(
+          (image) =>
+            image.name === edit.service &&
+            image.status === 'available' &&
+            image.candidateTag === edit.targetTag &&
+            (!image.scanTimeUnavailable || edit.scanTimeUnavailable === true),
+        ),
     );
   }
 

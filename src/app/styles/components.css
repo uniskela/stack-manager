@@ -408,6 +408,11 @@ button.list-row {
   overflow-wrap: anywhere;
 }
 
+.wud-reconciliation-details li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .empty {
   display: grid;
   justify-items: center;

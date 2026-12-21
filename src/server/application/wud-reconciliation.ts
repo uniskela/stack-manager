@@ -1,15 +1,19 @@
 import type { StackImageUpdate, WudBinding, WudObservation } from '@/shared/image-updates';
+import { hasConflictingComposeIdentity } from '@/shared/wud-snapshot';
 import type {
   StoredWudSnapshot,
   WudIntakeIssue,
   WudObservationOutcome,
   WudObservationReport,
+  WudPartialObservation,
 } from '@/shared/wud-snapshot';
 
 export interface WudStackInventory {
   stackId: string;
   stackName: string;
   binding: WudBinding | null;
+  bindingHeld: boolean;
+  bindingRevision: string | null;
   sourceStatus: 'ready' | 'unavailable' | 'invalid';
   images: StackImageUpdate[];
 }
@@ -18,13 +22,31 @@ function targetKey({ watcher, project }: WudBinding): string {
   return watcher + ':' + project;
 }
 
+function partialOutcome(row: WudPartialObservation): WudObservationOutcome {
+  const swarm = row.identity?.swarm ?? row.swarm;
+  if (row.identity?.swarmIncomplete) return 'identity_conflict';
+  if (
+    row.watcher &&
+    row.compose &&
+    hasConflictingComposeIdentity({ ...row.compose, watcher: row.watcher }, { ...row.identity, swarm })
+  )
+    return 'identity_conflict';
+  if (row.watcher && swarm && !row.compose) {
+    const prefix = swarm.namespace + '_';
+    if (!swarm.serviceName.startsWith(prefix) || swarm.serviceName.length === prefix.length)
+      return 'identity_conflict';
+    return 'swarm_report_only';
+  }
+  return row.issues[0] ?? 'invalid_row';
+}
+
 export function summarizeWudSnapshot(
   snapshot: StoredWudSnapshot,
   inventory: readonly WudStackInventory[],
 ): WudObservationReport {
   const stacks = new Map(
     inventory.flatMap((stack) =>
-      stack.binding
+      stack.binding && !stack.bindingHeld
         ? [
             [
               targetKey(stack.binding),
@@ -33,6 +55,9 @@ export function summarizeWudSnapshot(
           ]
         : [],
     ),
+  );
+  const held = new Set(
+    inventory.flatMap((stack) => (stack.binding && stack.bindingHeld ? [targetKey(stack.binding)] : [])),
   );
   const outcomes = new Map<
     WudObservationOutcome,
@@ -44,8 +69,9 @@ export function summarizeWudSnapshot(
   const additionalIssues = new Map<WudIntakeIssue, number>();
 
   function classify(row: WudObservation): WudObservationOutcome {
+    if (hasConflictingComposeIdentity(row, row.identity)) return 'identity_conflict';
     const stack = stacks.get(targetKey(row));
-    if (!stack) return 'unlinked_project';
+    if (!stack) return held.has(targetKey(row)) ? 'binding_held' : 'unlinked_project';
     if (stack.sourceStatus === 'unavailable') return 'source_unavailable';
     if (stack.sourceStatus === 'invalid') return 'source_invalid';
     const image = stack.byService.get(row.service);
@@ -91,8 +117,9 @@ export function summarizeWudSnapshot(
       ? [row.compose.project, row.compose.service]
       : [row.swarm?.serviceName, row.image?.repository];
     const example = [row.watcher, ...identity].filter(Boolean).join(' · ');
-    count(row.issues[0] ?? 'invalid_row', row.available, row.digestOnly, example);
-    for (const issue of row.issues.slice(1)) {
+    const primary = partialOutcome(row);
+    count(primary, row.available, row.digestOnly, example);
+    for (const issue of row.issues.filter((issue) => issue !== primary)) {
       additionalIssues.set(issue, (additionalIssues.get(issue) ?? 0) + 1);
     }
   }
@@ -112,6 +139,7 @@ export function summarizeWudInventory(inventory: readonly WudStackInventory[]) {
   let linkedServices = 0;
   let missingServices = 0;
   for (const stack of inventory) {
+    if (stack.bindingHeld) continue;
     for (const { status } of stack.images) {
       linkedServices++;
       if (status === 'available') suggestions++;

@@ -27,6 +27,10 @@ const reasons: Record<WudObservationOutcome, string> = {
     'The linked project reports a service absent from the tracked Compose file. Check the tracked path and deployed configuration.',
   source_unavailable: 'The linked Compose file could not be read. Check the repository and fetch its branch.',
   source_invalid: 'The linked Compose file could not be parsed. Check the source file for errors.',
+  swarm_report_only: 'Swarm labels identify a deployment. Check the reconciliation report for Git matches.',
+  identity_conflict:
+    'Deployment labels disagree or are incomplete. Check the reconciliation report and WUD labels.',
+  binding_held: 'The saved match needs review before these observations can suggest a Git tag.',
   not_newer: 'The candidate tag is equal to or older than the Git version. Stack Manager withheld it.',
 };
 

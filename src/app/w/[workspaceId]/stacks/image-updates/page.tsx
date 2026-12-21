@@ -7,6 +7,7 @@ import { WudRefresh } from '@/ui/image-updates/forms';
 import { ImageUpdateTable } from '@/ui/image-updates/image-table';
 import { WudMappingDiscovery } from '@/ui/image-updates/mapping-discovery';
 import { WudObservationReport } from '@/ui/image-updates/observation-report';
+import { WudReconciliationReport } from '@/ui/image-updates/reconciliation-report';
 import { ImageUpdatePlanner } from '@/ui/image-updates/planner';
 import { ImageUpdatePullRequests } from '@/ui/image-updates/pull-requests';
 import { ButtonLink } from '@/ui/primitives/button';
@@ -24,8 +25,15 @@ export default async function WorkspaceImageUpdatesPage({
 }>) {
   const { workspaceId } = await params;
   const { imageUpdates, config } = getContainer();
-  const [{ connection, refreshing }, { inventory, allStacks, needsSetup, counts, observationReport }] =
-    await Promise.all([imageUpdates.settings(workspaceId), imageUpdates.queue(workspaceId)]);
+  const [
+    { connection, refreshing },
+    { inventory, allStacks, needsSetup, counts, observationReport },
+    reconciliation,
+  ] = await Promise.all([
+    imageUpdates.settings(workspaceId),
+    imageUpdates.queue(workspaceId),
+    imageUpdates.reconciliation(workspaceId),
+  ]);
   const base = `/w/${workspaceId}`;
   const selected = (await searchParams).view;
   const view = selected === 'all' || selected === 'setup' ? selected : 'available';
@@ -66,6 +74,11 @@ export default async function WorkspaceImageUpdatesPage({
       )}
       {connection ? (
         <Section id="wud-matches" title="WUD matches">
+          <WudReconciliationReport
+            workspaceId={workspaceId}
+            initial={reconciliation}
+            workerEnabled={config.workerEnabled}
+          />
           <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
         </Section>
       ) : null}
@@ -155,9 +168,9 @@ function WudSetupList({
         <ul className="list">
           {stacks.map((stack) => {
             const href = `/w/${workspaceId}/stacks/${stack.id}`;
-            const mapping = stack.unmatched.length
-              ? `Missing from WUD: ${stack.unmatched.join(', ')}`
-              : setupLabel;
+            let mapping = setupLabel;
+            if (stack.bindingHeld) mapping = 'Review saved match';
+            else if (stack.unmatched.length) mapping = `Missing from WUD: ${stack.unmatched.join(', ')}`;
             return (
               <li key={stack.id}>
                 <Link className="list-row" href={stack.sourceIssue ? href : `${href}/image-updates/setup`}>
