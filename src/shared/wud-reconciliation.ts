@@ -52,6 +52,8 @@ export interface WudTargetSummary {
 }
 
 export interface WudReconciliationReport {
+  /** Unexpected source read rejections, recorded by the reconciliation job. */
+  sourceReadFailures?: number;
   evaluatedAt: string;
   observations: number;
   unresolvedObservations: number;

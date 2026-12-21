@@ -227,15 +227,17 @@ export class ImageUpdateService {
     }
     const { connection, rules, stacks } = input;
     const key = wudReconciliationKey(input);
-    // A repeat run can recover a source read failure even when the Git head has not changed.
-    if (
-      input.reportKey === key &&
-      !input.report?.stacks.some(({ reason }) => reason === 'source_unavailable')
-    )
-      return;
-    const sources = await readConcurrently(stacks, 8, async (stack) => {
+    // Retry read failures at the same Git head, while caching known unavailable source.
+    if (input.reportKey === key && !input.report?.sourceReadFailures) return;
+    const reads = await readConcurrently(stacks, 8, async (stack) => {
       signal.throwIfAborted();
-      const file = stack.head ? await this.#readImages(stack).catch(() => null) : null;
+      let readFailed = false;
+      const file = stack.head
+        ? await this.#readImages(stack).catch(() => {
+            readFailed = true;
+            return null;
+          })
+        : null;
       signal.throwIfAborted();
       if (file && file.commitSha !== stack.head)
         throw new Error('Tracked Git source changed during reconciliation.');
@@ -243,16 +245,20 @@ export class ImageUpdateService {
         const repository = image ? imageReference(image)?.repository : null;
         return repository ? [{ name, repository }] : [];
       });
-      return { ...stack, stackId: stack.id, stackName: stack.name, services: services ?? null };
+      return {
+        readFailed,
+        source: { ...stack, stackId: stack.id, stackName: stack.name, services: services ?? null },
+      };
     });
     signal.throwIfAborted();
     const report = evaluateWudIdentity(
       connection.sourceId,
       connection.observations,
-      sources,
+      reads.map(({ source }) => source),
       rules,
       this.clock.now(),
     );
+    report.sourceReadFailures = reads.filter(({ readFailed }) => readFailed).length;
     if (!(await this.repo.saveReconciliation(workspaceId, key, report, job, this.clock.now())))
       throw new Error('WUD reconciliation inputs or the worker lease changed.');
   }

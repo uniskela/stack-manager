@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as stackUpdates from '@/app/api/workspaces/[workspaceId]/stacks/[stackId]/image-updates/route';
 import { WUD_RECONCILE_JOB } from '@/server/application/image-update-service';
+import { AppError } from '@/server/domain/errors';
 import { sessionCookieName } from '@/server/http/cookies';
 import { openSqlite } from '@/server/persistence/sqlite/database';
 import { createSqliteRepositories } from '@/server/persistence/sqlite/repositories';
@@ -87,6 +88,7 @@ describe('WUD reconciliation recovery', () => {
     expect(await imageUpdates.reconciliation(workspaceId)).toMatchObject({
       status: 'current',
       report: {
+        sourceReadFailures: 1,
         stacks: expect.arrayContaining([
           expect.objectContaining({ stackId: wiki.id, status: 'hold', reason: 'source_unavailable' }),
           expect.objectContaining({ stackId: cache.id, status: 'confirmed' }),
@@ -99,9 +101,48 @@ describe('WUD reconciliation recovery', () => {
     expect(await worker.runOnce()).toBe(true);
     const view = await imageUpdates.reconciliation(workspaceId);
     expect(view.status).toBe('current');
+    expect(view.report?.sourceReadFailures).toBe(0);
     expect(view.report?.stacks.map(({ status }) => status)).toEqual(['confirmed', 'confirmed']);
     expect(read).toHaveBeenCalledOnce();
   });
+
+  it.each(['locked file', 'missing file', 'no Git head'] as const)(
+    'reuses an unchanged report with a %s',
+    async (scenario) => {
+      const { h, workspaceId, repository, wiki } = await arrange();
+      const { imageUpdates, source, worker } = h.container;
+      const readFile = source.readFile.bind(source);
+      const reads = vi.spyOn(source, 'readFile').mockImplementation(async (...args) => {
+        if (args[3] !== wiki.composePath) return readFile(...args);
+        if (scenario === 'missing file') throw new AppError(404, 'not_found', 'Fixture file not found');
+        return { ...(await readFile(...args)), locked: 'too_large', content: null };
+      });
+      if (scenario === 'no Git head') {
+        const store = openSqlite(h.config.databasePath);
+        try {
+          store.db.$client
+            .prepare('UPDATE git_repository_connections SET head_sha = NULL WHERE id = ?')
+            .run(repository.id);
+        } finally {
+          store.close();
+        }
+      }
+      expect(await worker.runOnce()).toBe(true);
+      const first = await imageUpdates.reconciliation(workspaceId);
+      expect(first.report).toMatchObject({
+        sourceReadFailures: 0,
+        stacks: expect.arrayContaining([
+          expect.objectContaining({ stackId: wiki.id, reason: 'source_unavailable' }),
+        ]),
+      });
+      reads.mockClear();
+      h.clock.advance(1_000);
+      await imageUpdates.requestReconciliation(workspaceId);
+      expect(await worker.runOnce()).toBe(true);
+      expect(await imageUpdates.reconciliation(workspaceId)).toEqual(first);
+      expect(reads).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['cancelled', 'mismatched Git head', 'changed binding'] as const)(
     'does not persist a report when the read is %s',
