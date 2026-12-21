@@ -5,7 +5,7 @@ import {
   isImageTag,
   type WudObservation,
 } from '@/shared/image-updates';
-import type { WudIntakeIssue, WudSnapshot, WudSnapshotRow } from '@/shared/wud-snapshot';
+import type { WudIdentityLabels, WudIntakeIssue, WudSnapshot, WudSnapshotRow } from '@/shared/wud-snapshot';
 import { isWudCheckoutPath } from '@/shared/wud-reconciliation';
 import { AppError, ValidationError } from '@/server/domain/errors';
 import { safeChangelogUrl } from '@/server/providers/changelog/reader';
@@ -80,7 +80,7 @@ function normalizeImage(raw: unknown) {
   };
 }
 
-function swarmLabels(labels?: z.infer<typeof labelFields>) {
+function swarmLabels(labels?: z.infer<typeof labelFields>): WudIdentityLabels {
   const raw = [
     labels?.['com.docker.stack.namespace'],
     labels?.['com.docker.swarm.service.name'],

@@ -114,7 +114,7 @@ For automatic suggestions, create an API token with the `read` scope in WUD 9.9.
 
 Under **Image updates → WUD matches**, choose **Run reconciliation report** to check the whole workspace. Reports also run when you connect WUD, after successful refreshes, and when Git sync changes tracked inputs. The report explains likely matches, unresolved choices and saved matches that need attention. It can identify Swarm stacks using Docker labels that WUD already collects. Running a report preserves saved mappings and Git files.
 
-Use **Reconcile WUD matches** to explicitly save Compose matches. For an individual stack, **Find WUD matches** lets you confirm a Docker host and Compose project. WUD calls each host a watcher. Edit a saved match from the stack’s setup guide after confirming that it still points to the intended deployment.
+Use **Find Compose matches to confirm** to explicitly save Compose matches. For an individual stack, **Find WUD matches** lets you confirm a Docker host and Compose project. WUD calls each host a watcher. Edit a saved match from the stack’s setup guide after confirming that it still points to the intended deployment.
 
 Rotating a token keeps the connection identity. Changing the endpoint or disconnecting and reconnecting keeps your saved choices and places them on hold for review. If you replace the WUD instance at the same URL, open **Replacing the WUD instance?** in **Settings → WUD** and select the new connection identity before saving. If WUD refuses a token, replace it with a read token. For other connection failures, check that Stack Manager can reach the WUD HTTPS URL.
 

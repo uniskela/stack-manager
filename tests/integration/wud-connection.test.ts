@@ -189,6 +189,10 @@ describe('WUD image updates over authenticated routes', () => {
       git.createRepo('updates.git', ['main']);
       git.commitFiles('updates.git', 'main', {
         'cache/compose.yaml': 'services:\n  cache:\n    image: redis:7.2\n',
+        '.stack-manager/image-updates.json': JSON.stringify({
+          version: 1,
+          automation: { mode: 'publish', author: { name: 'Fixture', email: 'fixture@example.test' } },
+        }),
       });
       const time = new Date().toISOString();
       const rows = [
@@ -373,6 +377,25 @@ describe('WUD image updates over authenticated routes', () => {
       });
       expect(rotated.status).toBe(200);
       expect((await imageUpdates.stack(workspaceId, stackId)).bindingHeld).toBe(false);
+      const runAutomatic = vi
+        .spyOn(h.container.imageUpdateStaging, 'runAutomatic')
+        .mockResolvedValue('skipped');
+      while (await worker.runOnce()) {
+        /* Drain reports for the rotated connection and earlier revisions. */
+      }
+      h.clock.advance(31 * 60_000);
+      await imageUpdates.requestReconciliation(workspaceId);
+      while (await worker.runOnce()) {
+        /* Run the stale report, including its read-only refresh. */
+      }
+      expect(await imageUpdates.reconciliation(workspaceId)).toMatchObject({ status: 'current' });
+      expect(runAutomatic).not.toHaveBeenCalled();
+      await imageUpdates.requestRefresh(workspaceId);
+      while (await worker.runOnce()) {
+        /* A normal refresh can still run the existing opt-in automation. */
+      }
+      expect(runAutomatic).toHaveBeenCalledOnce();
+      runAutomatic.mockRestore();
       const file = await source.readFile(workspaceId, stack!.repository.id, '', 'compose.yaml');
       await source.saveDraft(
         workspaceId,

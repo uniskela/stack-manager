@@ -81,7 +81,7 @@ export function WudMappingDiscovery({
     <div className="stack">
       <div className="actions">
         <Button onClick={() => void find()} loading={busy === 'find'} disabled={busy === 'save'}>
-          {stackId ? 'Find WUD matches' : 'Reconcile WUD matches'}
+          {stackId ? 'Find WUD matches' : 'Find Compose matches to confirm'}
         </Button>
       </div>
       {discovery ? (

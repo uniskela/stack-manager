@@ -25,6 +25,7 @@ interface EvidenceRow {
   available: boolean;
   conflict?: boolean;
   badPath?: boolean;
+  serviceId?: string;
 }
 
 interface Target {
@@ -34,6 +35,7 @@ interface Target {
   cluster?: string;
   paths: Set<string>;
   services: Map<string, Set<string>>;
+  swarmServices: Map<string, string>;
   reportedUpdates: number;
   conflict: boolean;
   badPath: boolean;
@@ -109,6 +111,7 @@ function evidence(row: ReturnType<typeof observations>[number]): EvidenceRow | n
     service: swarm.serviceName.slice(prefix.length),
     repository: row.image?.repository,
     available: row.available === true,
+    serviceId: swarm.serviceId,
   };
 }
 
@@ -141,6 +144,7 @@ function targetsFromSnapshot(snapshot: StoredWudSnapshot, rules: WudReconciliati
         cluster,
         paths: new Set(),
         services: new Map(),
+        swarmServices: new Map(),
         reportedUpdates: 0,
         conflict: false,
         badPath: false,
@@ -148,6 +152,11 @@ function targetsFromSnapshot(snapshot: StoredWudSnapshot, rules: WudReconciliati
       targets.set(key, target);
     }
     target.watchers.add(entry.watcher);
+    if (entry.serviceId) {
+      const observedId = target.swarmServices.get(entry.service);
+      if (observedId && observedId !== entry.serviceId) target.conflict = true;
+      else target.swarmServices.set(entry.service, entry.serviceId);
+    }
     target.conflict ||= entry.conflict === true;
     target.badPath ||= entry.badPath === true;
     if (entry.composePath) target.paths.add(entry.composePath);
