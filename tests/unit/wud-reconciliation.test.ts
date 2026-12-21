@@ -56,7 +56,15 @@ describe('WUD snapshot accounting', () => {
     )!;
     const images = matchImageUpdates(source, binding, wudServiceEvidence(snapshot), now, false);
     const inventory = [
-      { stackId: 'wiki', stackName: 'Wiki', binding, sourceStatus: 'ready' as const, images },
+      {
+        stackId: 'wiki',
+        stackName: 'Wiki',
+        binding,
+        bindingHeld: false,
+        bindingRevision: 'wiki-revision',
+        sourceStatus: 'ready' as const,
+        images,
+      },
     ];
     const report = summarizeWudSnapshot(snapshot, inventory);
     expect(report).toMatchObject({

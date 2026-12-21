@@ -249,16 +249,18 @@ export class SqliteWudRepository implements WudRepository {
     confirmedAt: Date,
     reconcile?: EnqueueJobInput,
   ) {
-    this.db.transaction((tx) => {
+    return this.db.transaction((tx) => {
       const connection = this.#connection(tx, workspaceId);
       if ((connection?.revision ?? null) !== expectedConnectionRevision) throw changed();
       if (!binding) {
-        tx.delete(wudStackBindings)
+        const deleted = tx
+          .delete(wudStackBindings)
           .where(and(eq(wudStackBindings.workspaceId, workspaceId), eq(wudStackBindings.stackId, stackId)))
           .run();
+        if (deleted.changes === 0) return false;
         tx.insert(wudSuppressedStacks).values({ workspaceId, stackId }).onConflictDoNothing().run();
         if (reconcile) this.enqueue(tx, reconcile);
-        return;
+        return true;
       }
       const duplicate =
         connection &&
@@ -302,6 +304,7 @@ export class SqliteWudRepository implements WudRepository {
         .run();
       tx.delete(wudSuppressedStacks).where(eq(wudSuppressedStacks.stackId, stackId)).run();
       if (reconcile) this.enqueue(tx, reconcile);
+      return true;
     });
   }
 

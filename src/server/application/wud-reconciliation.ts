@@ -12,7 +12,8 @@ export interface WudStackInventory {
   stackId: string;
   stackName: string;
   binding: WudBinding | null;
-  bindingHeld?: boolean;
+  bindingHeld: boolean;
+  bindingRevision: string | null;
   sourceStatus: 'ready' | 'unavailable' | 'invalid';
   images: StackImageUpdate[];
 }

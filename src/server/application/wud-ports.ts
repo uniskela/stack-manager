@@ -99,7 +99,7 @@ export interface WudRepository {
     expectedConnectionRevision: string | null,
     confirmedAt: Date,
     reconcile?: EnqueueJobInput,
-  ): Promise<void>;
+  ): Promise<boolean>;
   saveDiscoveredBinding(
     workspaceId: string,
     snapshot: Pick<WudConnection, 'revision' | 'lastSuccessAt' | 'snapshotId'>,

@@ -219,6 +219,7 @@ export class ImageUpdateService {
       throw new Error('Invalid WUD reconciliation job');
     let input = await this.repo.reconciliationInput(workspaceId);
     if (input?.connection.revision !== revision) return;
+    signal.throwIfAborted();
     if (isStaleSnapshot(input.connection, this.clock.now())) {
       if (!(await this.#readObservations(input.connection, signal, false))) return;
       input = await this.repo.reconciliationInput(workspaceId);
@@ -226,10 +227,16 @@ export class ImageUpdateService {
     }
     const { connection, rules, stacks } = input;
     const key = wudReconciliationKey(input);
-    if (input.reportKey === key) return;
+    // A repeat run can recover a source read failure even when the Git head has not changed.
+    if (
+      input.reportKey === key &&
+      !input.report?.stacks.some(({ reason }) => reason === 'source_unavailable')
+    )
+      return;
     const sources = await readConcurrently(stacks, 8, async (stack) => {
       signal.throwIfAborted();
-      const file = stack.head ? await this.#readImages(stack) : null;
+      const file = stack.head ? await this.#readImages(stack).catch(() => null) : null;
+      signal.throwIfAborted();
       if (file && file.commitSha !== stack.head)
         throw new Error('Tracked Git source changed during reconciliation.');
       const services = file?.images?.flatMap(({ name, image }) => {
@@ -360,7 +367,7 @@ export class ImageUpdateService {
     const connection = await this.repo.connection(workspaceId);
     if (expectedRevision !== undefined && (connection?.revision ?? null) !== expectedRevision)
       throw new ConflictError('The WUD connection changed. Reload the mapping before saving.');
-    await this.repo.setBinding(
+    const changed = await this.repo.setBinding(
       workspaceId,
       stackId,
       binding,
@@ -369,7 +376,7 @@ export class ImageUpdateService {
       this.clock.now(),
       connection ? this.#reconcileRequest(connection) : undefined,
     );
-    await this.#auditBinding(workspaceId, stackId, actorUserId, binding !== null);
+    if (changed) await this.#auditBinding(workspaceId, stackId, actorUserId, binding !== null);
   }
 
   async #auditBinding(workspaceId: string, stackId: string, actorUserId: string, configured: boolean) {
@@ -554,13 +561,7 @@ export class ImageUpdateService {
           connection,
           observations,
           !!binding && !conflicts(binding, stack),
-        ).catch((): WudStackInventory => ({
-          stackId: stack.id,
-          stackName: stack.name,
-          binding: bindingView(binding),
-          sourceStatus: 'unavailable',
-          images: [],
-        }));
+        );
       },
     );
   }
@@ -571,8 +572,8 @@ export class ImageUpdateService {
     connection: WudConnection | null,
     observations = connection ? wudServiceEvidence(connection.observations) : [],
     identityConsistent = false,
-  ): Promise<WudStackInventory & { bindingRevision: string | null }> {
-    const file = await this.#readImages(stack);
+  ): Promise<WudStackInventory> {
+    const file = await this.#readImages(stack).catch(() => null);
     const parsedStatus = file?.images ? 'ready' : 'invalid';
     const sourceStatus = file ? parsedStatus : 'unavailable';
     const now = this.clock.now();
