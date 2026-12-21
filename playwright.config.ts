@@ -2,6 +2,11 @@ import { defineConfig, devices } from '@playwright/test';
 
 const port = Number(process.env.E2E_PORT ?? 3100);
 const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${port}`;
+// The WUD browser test seeds a disposable app database owned by the local test server.
+const browserTestIgnore = [
+  /changes-commit\.spec\.ts/,
+  ...(!process.env.E2E_WUD_FIXTURE_DIR || process.env.E2E_BASE_URL ? [/wud-reconciliation\.spec\.ts/] : []),
+];
 
 /**
  * UI tests: the onboarding journey plus axe accessibility checks at desktop and mobile widths.
@@ -20,14 +25,14 @@ export default defineConfig({
       name: 'desktop',
       testMatch: /\.spec\.ts/,
       // Draft-mutating Git workflow tests share the sample stack; run them after source/shell.
-      testIgnore: /changes-commit\.spec\.ts/,
+      testIgnore: browserTestIgnore,
       dependencies: ['onboarding'],
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 860 } },
     },
     {
       name: 'mobile',
       testMatch: /\.spec\.ts/,
-      testIgnore: /changes-commit\.spec\.ts/,
+      testIgnore: browserTestIgnore,
       dependencies: ['onboarding'],
       // Pixel 7 is Chromium-based, so no WebKit download is needed.
       use: { ...devices['Pixel 7'] },

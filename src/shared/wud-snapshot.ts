@@ -22,7 +22,7 @@ export type WudPartialObservation = {
   digestOnly: boolean;
   watcher?: string;
   compose?: Pick<WudBinding, 'project'> & { service: string };
-  swarm?: WudIdentityLabels['swarm'];
+  swarm?: NonNullable<WudIdentityLabels['swarm']>;
   identity?: WudIdentityLabels;
   image?: Pick<WudObservation, 'repository' | 'installedDigest'> & { installedTag: string | null };
 };

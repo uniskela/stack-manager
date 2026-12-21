@@ -109,11 +109,11 @@ export function WudReconciliationReport({
         Reports run automatically after WUD refreshes and Git sync. They keep your saved mappings and Git
         files intact.
       </p>
-      <p role="status">
+      <output>
         {!workerEnabled ? 'The background worker is disabled.' : statusText[view.status]}
         {view.readError === 'auth' ? ' Check the WUD read token.' : null}
         {view.readError === 'unavailable' ? ' Check the WUD connection.' : null}
-      </p>
+      </output>
       <FormError message={error} />
       {report ? (
         <details>

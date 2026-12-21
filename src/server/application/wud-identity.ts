@@ -218,6 +218,13 @@ function candidates(source: WudIdentitySource, index: Map<string, Target[]>, rul
   return Array.from(counts, ([target, matchedServices]): Edge => {
     const claims = targetClaims(target, rules);
     const matching = claims.find(({ scope }) => isSameSource(scope, source));
+    const firstClaim = claims[0];
+    const consistent =
+      firstClaim &&
+      !target.conflict &&
+      !target.badPath &&
+      target.paths.size <= 1 &&
+      claims.every(({ scope }) => isSameSource(scope, firstClaim.scope));
     const strong =
       !!matching &&
       !target.conflict &&
@@ -229,7 +236,7 @@ function candidates(source: WudIdentitySource, index: Map<string, Target[]>, rul
     return {
       target,
       strong,
-      ruledOut: claims.length > 0 && !matching && !target.conflict && !target.badPath,
+      ruledOut: !!consistent && !matching,
       summary: {
         kind: target.kind,
         project: target.project,
@@ -252,6 +259,62 @@ function savedTarget(source: WudIdentitySource, targets: Map<string, Target>) {
   return binding && targets.get(scopeKey('compose', binding.watcher, binding.project));
 }
 
+type MatchDecision = Pick<StackReport, 'status' | 'reason'>;
+
+function confirmedDecision(
+  source: WudIdentitySource,
+  binding: NonNullable<WudIdentitySource['binding']>,
+  sourceId: string,
+  targets: Map<string, Target>,
+  rules: WudReconciliationRules,
+): MatchDecision {
+  if (binding.sourceId !== sourceId) return { status: 'hold', reason: 'connection_changed' };
+  if (!binding.sourceCurrent) return { status: 'hold', reason: 'source_changed' };
+  if (!source.services) return { status: 'hold', reason: 'source_unavailable' };
+  const saved = savedTarget(source, targets);
+  if (!saved) return { status: 'hold', reason: 'target_missing' };
+  if (conflictsWithSavedScope(saved, source, rules))
+    return { status: 'hold', reason: 'conflicting_evidence' };
+  return { status: 'confirmed' };
+}
+
+function decide(
+  source: WudIdentitySource,
+  edges: Edge[],
+  context: {
+    sourceId: string;
+    targets: Map<string, Target>;
+    rules: WudReconciliationRules;
+    claimed: Set<Target>;
+    viableClaims: Map<Target, number>;
+  },
+): MatchDecision {
+  if (source.binding)
+    return confirmedDecision(source, source.binding, context.sourceId, context.targets, context.rules);
+  if (source.suppressed) return { status: 'suppressed', reason: 'suppressed' };
+  if (!source.services) return { status: 'unmatched', reason: 'source_unavailable' };
+  if (!edges.length) return { status: 'unmatched', reason: 'no_match' };
+  const strong = edges.filter((edge) => edge.strong);
+  if (strong.length > 1) return { status: 'review', reason: 'multiple_targets' };
+  const leading = strong[0];
+  if (leading) {
+    if (edges.some((edge) => edge !== leading && !edge.ruledOut))
+      return { status: 'review', reason: 'multiple_targets' };
+    if (context.claimed.has(leading.target)) return { status: 'review', reason: 'claimed' };
+    if (context.viableClaims.get(leading.target) !== 1)
+      return { status: 'review', reason: 'multiple_stacks' };
+    return { status: 'predicted', reason: leading.summary.evidence };
+  }
+  if (
+    edges.some(
+      ({ summary, target }) => summary.evidence !== 'service_images' || target.conflict || target.badPath,
+    )
+  ) {
+    return { status: 'review', reason: 'conflicting_evidence' };
+  }
+  return { status: 'review', reason: edges.length > 1 ? 'multiple_targets' : 'service_images' };
+}
+
 export function evaluateWudIdentity(
   sourceId: string,
   snapshot: StoredWudSnapshot,
@@ -268,45 +331,11 @@ export function evaluateWudIdentity(
     }),
   );
   const allEdges = sourceStacks.map((source) => ({ source, edges: candidates(source, index, rules) }));
-  const strongCounts = new Map<Target, number>();
+  const viableClaims = new Map<Target, number>();
   for (const { edges } of allEdges) {
     for (const edge of edges) {
-      if (!edge.ruledOut) strongCounts.set(edge.target, (strongCounts.get(edge.target) ?? 0) + 1);
+      if (!edge.ruledOut) viableClaims.set(edge.target, (viableClaims.get(edge.target) ?? 0) + 1);
     }
-  }
-
-  function decide(source: WudIdentitySource, edges: Edge[]): Pick<StackReport, 'status' | 'reason'> {
-    if (source.binding) {
-      if (source.binding.sourceId !== sourceId) return { status: 'hold', reason: 'connection_changed' };
-      if (!source.binding.sourceCurrent) return { status: 'hold', reason: 'source_changed' };
-      if (!source.services) return { status: 'hold', reason: 'source_unavailable' };
-      const saved = savedTarget(source, targets);
-      if (!saved) return { status: 'hold', reason: 'target_missing' };
-      if (conflictsWithSavedScope(saved, source, rules))
-        return { status: 'hold', reason: 'conflicting_evidence' };
-      return { status: 'confirmed' };
-    }
-    if (source.suppressed) return { status: 'suppressed', reason: 'suppressed' };
-    if (!source.services) return { status: 'unmatched', reason: 'source_unavailable' };
-    if (!edges.length) return { status: 'unmatched', reason: 'no_match' };
-    const strong = edges.filter((edge) => edge.strong);
-    if (strong.length > 1) return { status: 'review', reason: 'multiple_targets' };
-    const leading = strong[0];
-    if (leading) {
-      if (edges.some((edge) => edge !== leading && !edge.ruledOut))
-        return { status: 'review', reason: 'multiple_targets' };
-      if (claimed.has(leading.target)) return { status: 'review', reason: 'claimed' };
-      if (strongCounts.get(leading.target) !== 1) return { status: 'review', reason: 'multiple_stacks' };
-      return { status: 'predicted', reason: leading.summary.evidence };
-    }
-    if (
-      edges.some(
-        ({ summary, target }) => summary.evidence !== 'service_images' || target.conflict || target.badPath,
-      )
-    ) {
-      return { status: 'review', reason: 'conflicting_evidence' };
-    }
-    return { status: 'review', reason: edges.length > 1 ? 'multiple_targets' : 'service_images' };
   }
 
   return {
@@ -316,7 +345,7 @@ export function evaluateWudIdentity(
     stacks: allEdges.map(({ source, edges }) => ({
       stackId: source.stackId,
       stackName: source.stackName,
-      ...decide(source, edges),
+      ...decide(source, edges, { sourceId, targets, rules, claimed, viableClaims }),
       targets: edges.slice(0, 12).map((edge) => edge.summary),
       targetCount: edges.length,
     })),

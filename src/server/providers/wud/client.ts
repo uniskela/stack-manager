@@ -80,36 +80,38 @@ function normalizeImage(raw: unknown) {
   };
 }
 
+function swarmLabels(labels?: z.infer<typeof labelFields>) {
+  const raw = [
+    labels?.['com.docker.stack.namespace'],
+    labels?.['com.docker.swarm.service.name'],
+    labels?.['com.docker.swarm.service.id'],
+  ];
+  const [namespace, serviceName, serviceId] = raw.map((value) => identifier.safeParse(value).data);
+  if (namespace && serviceName && (raw[2] == null || serviceId))
+    return { swarm: { namespace, serviceName, ...(serviceId ? { serviceId } : {}) } };
+  if (raw.every((value) => value == null)) return {};
+  return { swarmIncomplete: true as const, ...(namespace ? { swarmNamespace: namespace } : {}) };
+}
+
 function observationLabels(raw: unknown) {
   const labels = labelFields.safeParse(raw).data;
   const rawProject = labels?.['com.docker.compose.project'];
   const rawService = labels?.['com.docker.compose.service'];
   const project = identifier.safeParse(rawProject).data;
   const service = identifier.safeParse(rawService).data;
-  const namespace = identifier.safeParse(labels?.['com.docker.stack.namespace']).data;
-  const serviceName = identifier.safeParse(labels?.['com.docker.swarm.service.name']).data;
-  const serviceId = identifier.safeParse(labels?.['com.docker.swarm.service.id']).data;
-  const swarm =
-    namespace && serviceName ? { namespace, serviceName, ...(serviceId ? { serviceId } : {}) } : undefined;
   const rawPath = labels?.['com.docker.compose.project.config_files'];
   const composePath = typeof rawPath === 'string' && isWudCheckoutPath(rawPath) ? rawPath : undefined;
   const composePathInvalid = rawPath != null && !composePath;
-  const swarmIncomplete =
-    !swarm &&
-    (labels?.['com.docker.stack.namespace'] != null ||
-      labels?.['com.docker.swarm.service.name'] != null ||
-      labels?.['com.docker.swarm.service.id'] != null);
+  const swarm = swarmLabels(labels);
   const missingCompose = rawProject == null || rawService == null;
   return {
     compose: project && service ? { project, service } : undefined,
-    swarm,
+    swarm: swarm.swarm,
     identity:
-      composePath || swarm || swarmIncomplete || composePathInvalid
+      composePath || swarm.swarm || swarm.swarmIncomplete || composePathInvalid
         ? {
             composePath,
-            swarm,
-            ...(swarmIncomplete && namespace ? { swarmNamespace: namespace } : {}),
-            ...(swarmIncomplete ? { swarmIncomplete: true as const } : {}),
+            ...swarm,
             ...(composePathInvalid ? { composePathInvalid: true as const } : {}),
           }
         : undefined,

@@ -26,7 +26,7 @@ ALTER TABLE `wud_connections` ADD `source_id` text;--> statement-breakpoint
 ALTER TABLE `wud_connections` ADD `source_url` text;--> statement-breakpoint
 ALTER TABLE `wud_connections` ADD `snapshot_id` text;
 --> statement-breakpoint
-UPDATE wud_connections SET source_id = revision, source_url = base_url;
+UPDATE wud_connections SET source_id = revision, source_url = base_url WHERE source_id IS NULL;
 --> statement-breakpoint
 UPDATE wud_stack_bindings
 SET provenance = 'legacy',
@@ -39,7 +39,8 @@ SET provenance = 'legacy',
       FROM stacks
       JOIN git_repository_connections ON git_repository_connections.id = stacks.repository_id
       WHERE stacks.id = wud_stack_bindings.stack_id
-    );
+    )
+WHERE provenance IS NULL;
 --> statement-breakpoint
 CREATE TRIGGER wud_binding_legacy_retarget
 AFTER UPDATE OF watcher, project ON wud_stack_bindings

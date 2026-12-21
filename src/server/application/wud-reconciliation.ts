@@ -5,6 +5,7 @@ import type {
   WudIntakeIssue,
   WudObservationOutcome,
   WudObservationReport,
+  WudPartialObservation,
 } from '@/shared/wud-snapshot';
 
 export interface WudStackInventory {
@@ -18,6 +19,24 @@ export interface WudStackInventory {
 
 function targetKey({ watcher, project }: WudBinding): string {
   return watcher + ':' + project;
+}
+
+function partialOutcome(row: WudPartialObservation): WudObservationOutcome {
+  const swarm = row.identity?.swarm ?? row.swarm;
+  if (row.identity?.swarmIncomplete) return 'identity_conflict';
+  if (
+    row.watcher &&
+    row.compose &&
+    hasConflictingComposeIdentity({ ...row.compose, watcher: row.watcher }, { ...row.identity, swarm })
+  )
+    return 'identity_conflict';
+  if (row.watcher && swarm && !row.compose) {
+    const prefix = swarm.namespace + '_';
+    if (!swarm.serviceName.startsWith(prefix) || swarm.serviceName.length === prefix.length)
+      return 'identity_conflict';
+    return 'swarm_report_only';
+  }
+  return row.issues[0] ?? 'invalid_row';
 }
 
 export function summarizeWudSnapshot(
@@ -97,24 +116,7 @@ export function summarizeWudSnapshot(
       ? [row.compose.project, row.compose.service]
       : [row.swarm?.serviceName, row.image?.repository];
     const example = [row.watcher, ...identity].filter(Boolean).join(' · ');
-    const swarm = row.identity?.swarm ?? row.swarm;
-    const swarmPrefix = swarm ? swarm.namespace + '_' : '';
-    const swarmValid = !!(
-      row.watcher &&
-      swarm &&
-      swarm.serviceName.startsWith(swarmPrefix) &&
-      swarm.serviceName.length > swarmPrefix.length
-    );
-    const conflict =
-      row.identity?.swarmIncomplete ||
-      (!!row.watcher &&
-        !!row.compose &&
-        hasConflictingComposeIdentity({ ...row.compose, watcher: row.watcher }, { ...row.identity, swarm }));
-    const primary = conflict
-      ? 'identity_conflict'
-      : !row.compose && swarmValid
-        ? 'swarm_report_only'
-        : (row.issues[0] ?? 'invalid_row');
+    const primary = partialOutcome(row);
     count(primary, row.available, row.digestOnly, example);
     for (const issue of row.issues.filter((issue) => issue !== primary)) {
       additionalIssues.set(issue, (additionalIssues.get(issue) ?? 0) + 1);

@@ -168,11 +168,9 @@ function WudSetupList({
         <ul className="list">
           {stacks.map((stack) => {
             const href = `/w/${workspaceId}/stacks/${stack.id}`;
-            const mapping = stack.bindingHeld
-              ? 'Review saved match'
-              : stack.unmatched.length
-                ? `Missing from WUD: ${stack.unmatched.join(', ')}`
-                : setupLabel;
+            let mapping = setupLabel;
+            if (stack.bindingHeld) mapping = 'Review saved match';
+            else if (stack.unmatched.length) mapping = `Missing from WUD: ${stack.unmatched.join(', ')}`;
             return (
               <li key={stack.id}>
                 <Link className="list-row" href={stack.sourceIssue ? href : `${href}/image-updates/setup`}>

@@ -9,7 +9,7 @@ test.use({ storageState: AUTH_STATE });
 
 test('runs and reads a workspace WUD report with no unbound stacks', async ({ page }) => {
   const marker = process.env.E2E_WUD_FIXTURE_DIR;
-  test.skip(!marker || !!process.env.E2E_BASE_URL, 'Requires the disposable local server fixture database.');
+  if (!marker) throw new Error('Missing the disposable WUD browser test database marker.');
   await page.goto('/');
   const headers = { Origin: new URL(page.url()).origin };
   const created = await page.request.post('/api/workspaces', {
@@ -20,7 +20,7 @@ test('runs and reads a workspace WUD report with no unbound stacks', async ({ pa
   const {
     workspace: { id },
   } = await created.json();
-  const fixtureDir = readFileSync(path.join(marker!, 'database-directory'), 'utf8').trim();
+  const fixtureDir = readFileSync(path.join(marker, 'database-directory'), 'utf8').trim();
   const database = new DatabaseSync(path.join(fixtureDir, 'stack-manager.sqlite'));
   const credential = randomUUID();
   const revision = randomUUID();
