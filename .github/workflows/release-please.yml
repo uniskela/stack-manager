@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Release Please
         id: release
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           # Optional RELEASE_PLEASE_TOKEN (fine-grained PAT or App token) lets CI run on the release PR;
           # PRs opened with GITHUB_TOKEN do not trigger workflows.
