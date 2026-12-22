@@ -41,11 +41,13 @@ import {
   type WudStackBinding,
 } from './wud-ports';
 import { summarizeWudInventory, summarizeWudSnapshot, type WudStackInventory } from './wud-reconciliation';
-import { wudDraftRules, wudRulePreviewId } from './wud-rule-draft';
+import { wudDraftRules, wudRulePreviewFingerprint } from './wud-rule-draft';
 
 export const WUD_REFRESH_JOB = 'wud_refresh';
 export const WUD_RECONCILE_JOB = 'wud_reconcile';
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+const RULE_PREVIEW_TTL_MS = 15 * 60 * 1000;
+const MAX_RULE_PREVIEW_RECEIPTS = 256;
 const CREDENTIAL = { kind: 'image_update', providerType: 'wud' } as const;
 
 const connectionView = (connection: WudConnection) => ({
@@ -62,6 +64,10 @@ export class ImageUpdateService {
   #timer: ReturnType<typeof setInterval> | null = null;
   #scan: Promise<void> | null = null;
   #rulePreviews = new Set<string>();
+  #previewReceipts = new Map<
+    string,
+    { workspaceId: string; actorUserId: string; fingerprint: string; expiresAt: number }
+  >();
 
   constructor(
     private readonly repo: WudRepository,
@@ -333,6 +339,7 @@ export class ImageUpdateService {
   async previewReconciliationRules(
     workspaceId: string,
     draft: WudRuleDraft,
+    actorUserId: string,
     signal: AbortSignal,
   ): Promise<WudRulePreview> {
     const input = await this.#ruleInput(workspaceId, draft);
@@ -366,7 +373,21 @@ export class ImageUpdateService {
               JSON.stringify(from.targets) !== JSON.stringify(stack.targets)));
         return change ? [{ before: from, after: stack }] : [];
       });
-      return { previewId: wudRulePreviewId(key, rules), decisions };
+      const now = this.clock.now().getTime();
+      for (const [id, receipt] of this.#previewReceipts) {
+        if (receipt.expiresAt <= now) this.#previewReceipts.delete(id);
+      }
+      const oldestId = this.#previewReceipts.keys().next().value;
+      if (oldestId !== undefined && this.#previewReceipts.size >= MAX_RULE_PREVIEW_RECEIPTS)
+        this.#previewReceipts.delete(oldestId);
+      const previewId = this.newId();
+      this.#previewReceipts.set(previewId, {
+        workspaceId,
+        actorUserId,
+        fingerprint: wudRulePreviewFingerprint(key, rules),
+        expiresAt: now + RULE_PREVIEW_TTL_MS,
+      });
+      return { previewId, decisions };
     } finally {
       this.#rulePreviews.delete(workspaceId);
     }
@@ -381,8 +402,15 @@ export class ImageUpdateService {
     const input = await this.#ruleInput(workspaceId, draft);
     const rules = wudDraftRules(input, draft);
     const key = wudReconciliationKey(input);
-    if (previewId !== wudRulePreviewId(key, rules))
-      throw new ConflictError('The rules or reconciliation inputs changed. Preview again.');
+    const receipt = this.#previewReceipts.get(previewId);
+    if (
+      !receipt ||
+      receipt.workspaceId !== workspaceId ||
+      receipt.actorUserId !== actorUserId ||
+      receipt.expiresAt <= this.clock.now().getTime() ||
+      receipt.fingerprint !== wudRulePreviewFingerprint(key, rules)
+    )
+      throw new ConflictError('The preview is no longer valid for these rules. Preview again.');
     if (
       !(await this.repo.saveReconciliationRules(
         workspaceId,
@@ -393,6 +421,7 @@ export class ImageUpdateService {
       ))
     )
       throw new ConflictError('Reconciliation inputs changed. Preview again.');
+    this.#previewReceipts.delete(previewId);
     await this.audit.record({
       action: 'wud.reconciliation_rules_saved',
       actorUserId,

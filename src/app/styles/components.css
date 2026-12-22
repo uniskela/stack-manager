@@ -408,7 +408,8 @@ button.list-row {
   overflow-wrap: anywhere;
 }
 
-.wud-reconciliation-details li {
+.wud-reconciliation-details li,
+.wud-reconciliation-details .check-row span {
   min-width: 0;
   overflow-wrap: anywhere;
 }

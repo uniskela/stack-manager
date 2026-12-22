@@ -45,7 +45,7 @@ export const wudRulePreviewRequest = z.union([
   z.strictObject({ ...revisions, rules }),
   z.strictObject({ ...revisions, change }),
 ]);
-const previewId = z.string().regex(/^[a-f0-9]{64}$/);
+const previewId = z.uuid();
 export const wudRuleSaveRequest = z.union([
   z.strictObject({ ...revisions, rules, previewId }),
   z.strictObject({ ...revisions, change, previewId }),

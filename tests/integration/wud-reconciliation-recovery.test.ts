@@ -217,6 +217,7 @@ describe('WUD reconciliation recovery', () => {
     const { previewId } = await imageUpdates.previewReconciliationRules(
       workspaceId,
       draft,
+      actor.user.id,
       new AbortController().signal,
     );
     await imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, actor.user.id);
@@ -360,7 +361,7 @@ describe('Workspace identity rules', () => {
           await call(reportRoute.PUT, {
             method: 'PUT',
             params: request.params,
-            body: { ...draft, previewId: 'a'.repeat(64) },
+            body: { ...draft, previewId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
           })
         ).status,
       ).toBe(401);
@@ -370,7 +371,7 @@ describe('Workspace identity rules', () => {
             ...request,
             method: 'PUT',
             origin: 'https://elsewhere.example',
-            body: { ...draft, previewId: 'a'.repeat(64) },
+            body: { ...draft, previewId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
           })
         ).status,
       ).toBe(403);
@@ -393,6 +394,7 @@ describe('Workspace identity rules', () => {
         ).status,
       ).toBe(400);
       expect((await put(draft)).status).toBe(400);
+      expect((await put({ ...draft, previewId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })).status).toBe(409);
 
       const preview = await post(draft);
       expect(preview.status).toBe(200);
@@ -463,13 +465,26 @@ describe('Workspace identity rules', () => {
       },
     };
     await imageUpdates.setBinding(workspaceId, wiki.id, wikiTarget, actor.user.id);
-    const { previewId } = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    const { previewId } = await imageUpdates.previewReconciliationRules(
+      workspaceId,
+      draft,
+      actor.user.id,
+      signal,
+    );
+    await expect(
+      imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, 'different-actor'),
+    ).rejects.toThrow('Preview again');
+    h.clock.advance(15 * 60 * 1000);
+    await expect(
+      imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, actor.user.id),
+    ).rejects.toThrow('preview is no longer valid');
+    const fresh = await imageUpdates.previewReconciliationRules(workspaceId, draft, actor.user.id, signal);
     await imageUpdates.setBinding(workspaceId, cache.id, cacheTarget, actor.user.id);
     await imageUpdates.setBinding(workspaceId, cache.id, null, actor.user.id);
     await expect(
-      imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, actor.user.id),
+      imageUpdates.saveReconciliationRules(workspaceId, draft, fresh.previewId, actor.user.id),
     ).rejects.toThrow('Preview again');
-    const next = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    const next = await imageUpdates.previewReconciliationRules(workspaceId, draft, actor.user.id, signal);
     expect(next.decisions).toEqual([]);
     await imageUpdates.saveReconciliationRules(workspaceId, draft, next.previewId, actor.user.id);
     while (await worker.runOnce()) {
@@ -488,7 +503,7 @@ describe('Workspace identity rules', () => {
       expectedRulesRevision: rulesRevision,
       change: { kind: 'checkout' as const, index: 0, value: null },
     };
-    const last = await imageUpdates.previewReconciliationRules(workspaceId, removal, signal);
+    const last = await imageUpdates.previewReconciliationRules(workspaceId, removal, actor.user.id, signal);
     await imageUpdates.configure(
       workspaceId,
       {
@@ -555,7 +570,7 @@ describe('Workspace identity rules', () => {
         checkouts: [],
       },
     };
-    const preview = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    const preview = await imageUpdates.previewReconciliationRules(workspaceId, draft, actor.user.id, signal);
     expect(preview.decisions).toContainEqual({
       before: expect.objectContaining({ stackId: wiki.id, status: 'review', targetCount: 2 }),
       after: expect.objectContaining({
@@ -575,6 +590,7 @@ describe('Workspace identity rules', () => {
           expectedRulesRevision: persisted.rulesRevision,
           change: { kind: 'cluster', index: null, value: { name: 'other', watchers: [watchers[0]!] } },
         },
+        actor.user.id,
         signal,
       ),
     ).rejects.toThrow('only one cluster');

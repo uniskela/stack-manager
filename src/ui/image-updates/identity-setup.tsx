@@ -26,6 +26,17 @@ export function WudIdentityEditor({
   const [message, setMessage] = useState('');
   const [needsReload, setNeedsReload] = useState(false);
   const savedStatus = useRef<HTMLOutputElement>(null);
+  const setupHeading = useRef<HTMLHeadingElement>(null);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const editButton = useRef<HTMLButtonElement | null>(null);
+  const restoreOnClose = useRef(false);
+  useEffect(() => {
+    if (setup) setupHeading.current?.focus();
+    else if (restoreOnClose.current) {
+      restoreOnClose.current = false;
+      openButton.current?.focus();
+    }
+  }, [setup]);
   useEffect(() => {
     if (message) savedStatus.current?.focus();
   }, [message]);
@@ -51,7 +62,8 @@ export function WudIdentityEditor({
     }
   }
 
-  function edit(next: RuleSelection | null) {
+  function edit(next: RuleSelection | null, trigger?: HTMLButtonElement) {
+    if (trigger) editButton.current = trigger;
     setSelection(next);
     setError('');
     setMessage('');
@@ -102,18 +114,27 @@ export function WudIdentityEditor({
     <div className="stack wud-reconciliation-details">
       {setup && (
         <div className="stack">
+          <h3 ref={setupHeading} tabIndex={-1}>
+            Deployment identity
+          </h3>
           <p className="muted">
             Set up shared identity once for stacks on the same checkout or Swarm cluster. Rules inform
             reports.
           </p>
           <div className="actions">
             {hasCheckout && (
-              <Button onClick={() => edit({ kind: 'checkout', index: null })} disabled={blocked}>
+              <Button
+                onClick={(event) => edit({ kind: 'checkout', index: null }, event.currentTarget)}
+                disabled={blocked}
+              >
                 Add shared checkout
               </Button>
             )}
             {!!setup.swarmWatchers.length && (
-              <Button onClick={() => edit({ kind: 'cluster', index: null })} disabled={blocked}>
+              <Button
+                onClick={(event) => edit({ kind: 'cluster', index: null }, event.currentTarget)}
+                disabled={blocked}
+              >
                 Add Swarm cluster
               </Button>
             )}
@@ -133,7 +154,11 @@ export function WudIdentityEditor({
                     <span>
                       Checkout {index + 1} · {watcher} · {repository?.name ?? 'Former repository'} · {branch}
                     </span>
-                    <Button size="sm" disabled={blocked} onClick={() => edit({ kind: 'checkout', index })}>
+                    <Button
+                      size="sm"
+                      disabled={blocked}
+                      onClick={(event) => edit({ kind: 'checkout', index }, event.currentTarget)}
+                    >
                       Edit checkout {index + 1}
                     </Button>
                   </li>
@@ -144,7 +169,11 @@ export function WudIdentityEditor({
                   <span>
                     {name} · {watchers.join(', ')}
                   </span>
-                  <Button size="sm" disabled={blocked} onClick={() => edit({ kind: 'cluster', index })}>
+                  <Button
+                    size="sm"
+                    disabled={blocked}
+                    onClick={(event) => edit({ kind: 'cluster', index }, event.currentTarget)}
+                  >
                     Edit {name}
                   </Button>
                 </li>
@@ -159,7 +188,10 @@ export function WudIdentityEditor({
               disabled={blocked}
               onChange={() => setPreview(null)}
               onPreview={(change) => void check(change)}
-              onCancel={() => edit(null)}
+              onCancel={() => {
+                edit(null);
+                editButton.current?.focus();
+              }}
             />
           )}
           {preview && (
@@ -174,10 +206,14 @@ export function WudIdentityEditor({
                   {preview.result.decisions.map(({ before, after }) => (
                     <li className="stack" key={after.stackId}>
                       <strong>{after.stackName}</strong>
-                      <span>
-                        {wudDecisionStatus[before.status]} → {wudDecisionStatus[after.status]}
-                      </span>
-                      <WudDecision decision={after} />
+                      <section aria-label="Current report decision">
+                        <strong>Current · {wudDecisionStatus[before.status]}</strong>
+                        <WudDecision decision={before} />
+                      </section>
+                      <section aria-label="With this rule change">
+                        <strong>With this change · {wudDecisionStatus[after.status]}</strong>
+                        <WudDecision decision={after} />
+                      </section>
                     </li>
                   ))}
                 </ul>
@@ -196,8 +232,14 @@ export function WudIdentityEditor({
           )}
         </div>
       )}
+      {needsReload && setup && <p className="muted">Reloading discards this draft.</p>}
       {(!setup || needsReload) && (
-        <Button loading={activity === 'load'} disabled={activity !== null} onClick={() => void open()}>
+        <Button
+          ref={openButton}
+          loading={activity === 'load'}
+          disabled={activity !== null}
+          onClick={() => void open()}
+        >
           {needsReload ? 'Reload identity setup' : 'Set up deployment identity'}
         </Button>
       )}
@@ -205,6 +247,7 @@ export function WudIdentityEditor({
         <Button
           disabled={activity !== null}
           onClick={() => {
+            restoreOnClose.current = true;
             setSetup(null);
             edit(null);
           }}
@@ -236,6 +279,8 @@ function IdentityRuleForm({
   onCancel: () => void;
 }>) {
   const id = useId();
+  const formHeading = useRef<HTMLLegendElement>(null);
+  useEffect(() => formHeading.current?.focus(), []);
   const checkout = kind === 'checkout' && index !== null ? setup.checkouts[index] : undefined;
   const cluster = kind === 'cluster' && index !== null ? setup.clusters[index] : undefined;
   const watchers = [...new Set([...(checkout ? [checkout.watcher] : []), ...setup.checkoutWatchers])];
@@ -250,6 +295,7 @@ function IdentityRuleForm({
   const [selectedWatchers, setSelectedWatchers] = useState(
     cluster?.watchers ?? (swarmWatchers.length === 1 ? swarmWatchers : []),
   );
+  const [verifiedMembership, setVerifiedMembership] = useState(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -278,7 +324,9 @@ function IdentityRuleForm({
   return (
     <form className="stack" onSubmit={submit} onChange={onChange}>
       <fieldset className="stack" disabled={disabled}>
-        <legend>{kind === 'checkout' ? 'Shared Compose checkout' : 'Verified Swarm cluster'}</legend>
+        <legend ref={formHeading} tabIndex={-1}>
+          {kind === 'checkout' ? 'Shared Compose checkout' : 'Verified Swarm cluster'}
+        </legend>
         {kind === 'checkout' ? (
           <>
             <div className="field">
@@ -318,6 +366,7 @@ function IdentityRuleForm({
             <div className="field">
               <label htmlFor={id + '-root'}>Verified checkout path</label>
               <input
+                type="text"
                 id={id + '-root'}
                 name="root"
                 aria-describedby={id + '-root-hint'}
@@ -337,6 +386,7 @@ function IdentityRuleForm({
             <div className="field">
               <label htmlFor={id + '-name'}>Cluster name</label>
               <input
+                type="text"
                 id={id + '-name'}
                 name="name"
                 aria-describedby={id + '-name-hint'}
@@ -360,13 +410,15 @@ function IdentityRuleForm({
                       name="swarmWatcher"
                       value={watcher}
                       checked={selectedWatchers.includes(watcher)}
-                      onChange={({ target }) =>
+                      onChange={({ target }) => {
+                        const checked = target.checked;
+                        setVerifiedMembership(false);
                         setSelectedWatchers((current) =>
-                          target.checked ? [...current, watcher] : current.filter((item) => item !== watcher),
-                        )
-                      }
+                          checked ? [...current, watcher] : current.filter((item) => item !== watcher),
+                        );
+                      }}
                     />
-                    {watcher}
+                    <span>{watcher}</span>
                   </label>
                 ))
               ) : (
@@ -374,7 +426,13 @@ function IdentityRuleForm({
               )}
             </div>
             <label className="check-row">
-              <input type="checkbox" required />I verified these watchers are in the same Swarm cluster.
+              <input
+                type="checkbox"
+                required
+                checked={verifiedMembership}
+                onChange={(event) => setVerifiedMembership(event.target.checked)}
+              />
+              I verified these watchers are in the same Swarm cluster.
             </label>
           </>
         )}

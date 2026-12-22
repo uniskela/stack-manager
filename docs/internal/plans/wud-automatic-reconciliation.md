@@ -181,7 +181,7 @@ revision using `GET /api/workspaces/{workspaceId}/image-updates/reconciliation/i
 that endpoint. An empty array clears that rule category. Supply tracked repository IDs, tracked branch names
 and exact repo-relative Compose paths. Use the watcher values WUD reports. After reviewing the preview, PUT the
 same draft plus the returned `previewId` to `/api/workspaces/{workspaceId}/image-updates/reconciliation`. If
-inputs change, fetch current revisions and preview again. Save queues the existing durable report, with no
+inputs change or the short-lived preview receipt expires, preview again. Save queues the existing durable report, with no
 mapping or publication operation.
 
 ```json

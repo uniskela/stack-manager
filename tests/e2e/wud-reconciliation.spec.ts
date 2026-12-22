@@ -138,6 +138,7 @@ test('previews and saves shared identity, then recovers from an edit in another 
   const revision = randomUUID();
   const repo = randomUUID();
   const now = Date.now();
+  const longWatcher = 'swarm-node-'.padEnd(128, 'w');
   try {
     database.exec('PRAGMA busy_timeout = 5000');
     database
@@ -177,7 +178,7 @@ test('previews and saves shared identity, then recovers from an edit in another 
         compose: { project: 'example-app', service: 'app' },
         identity: { composePath: '/synthetic/checkout/compose.yaml' },
       },
-      ...['swarm-node-a', 'swarm-node-b'].map((watcher) => ({
+      ...['swarm-node-a', longWatcher].map((watcher) => ({
         available: true,
         issues: ['missing_compose_identity'],
         digestOnly: false,
@@ -210,12 +211,47 @@ test('previews and saves shared identity, then recovers from an edit in another 
 
   const endpoint = `/api/workspaces/${id}/image-updates/reconciliation`;
   await page.goto(`/w/${id}/stacks/image-updates`);
-  await page.getByRole('button', { name: 'Set up deployment identity' }).click();
-  await page.getByRole('button', { name: 'Add shared checkout' }).click();
+  const openSetup = page.getByRole('button', { name: 'Set up deployment identity' });
+  const setupHeading = page.getByRole('heading', { name: 'Deployment identity' });
+  const addCheckout = page.getByRole('button', { name: 'Add shared checkout' });
+  await openSetup.press('Enter');
+  await expect(setupHeading).toBeFocused();
+  await page.getByRole('button', { name: 'Close identity setup' }).press('Enter');
+  await expect(openSetup).toBeFocused();
+  await openSetup.press('Enter');
+  await addCheckout.press('Enter');
   const form = page.getByRole('group', { name: 'Shared Compose checkout' });
+  await expect(form.locator('legend')).toBeFocused();
+  await form.getByRole('button', { name: 'Cancel' }).press('Enter');
+  await expect(addCheckout).toBeFocused();
+  await addCheckout.press('Enter');
   await expect(form.getByLabel('WUD watcher')).toHaveValue('compose-host');
   await expect(form.getByLabel('Tracked repository and branch')).toHaveValue('0');
   await form.getByLabel('Verified checkout path').fill('/synthetic/checkout');
+
+  // Exercise presentation of a target-only change. The following round uses the live evaluation and save.
+  const stackDecision = (project: string) => ({
+    stackId: 'fixture-stack',
+    stackName: 'Example app',
+    status: 'predicted',
+    reason: 'checkout',
+    targetCount: 1,
+    targets: [{ kind: 'compose', project, watcher: 'compose-host', matchedServices: 1 }],
+  });
+  await page.route('**/image-updates/reconciliation/identity', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fulfill({
+      json: {
+        previewId: randomUUID(),
+        decisions: [{ before: stackDecision('previous-app'), after: stackDecision('replacement-app') }],
+      },
+    });
+  });
+  await form.getByRole('button', { name: 'Preview changes' }).press('Enter');
+  await expect(page.getByRole('region', { name: 'Current report decision' })).toContainText('previous-app');
+  await expect(page.getByRole('region', { name: 'With this rule change' })).toContainText('replacement-app');
+  await page.unroute('**/image-updates/reconciliation/identity');
+
   await form.getByRole('button', { name: 'Preview changes' }).press('Enter');
   await expect(page.getByText('No current match decisions would change.')).toBeVisible();
   await expectAccessible(page);
@@ -231,10 +267,23 @@ test('previews and saves shared identity, then recovers from an edit in another 
   const swarm = page.getByRole('group', { name: 'Verified Swarm cluster' });
   await swarm.getByLabel('Cluster name').fill('fixture-cluster');
   await swarm.getByRole('checkbox', { name: 'swarm-node-a' }).check();
-  await swarm.getByRole('checkbox', { name: 'swarm-node-b' }).check();
-  await swarm
-    .getByRole('checkbox', { name: 'I verified these watchers are in the same Swarm cluster.' })
-    .check();
+  await swarm.getByRole('checkbox', { name: longWatcher }).check();
+  expect(await swarm.evaluate((node) => node.scrollWidth)).toBeLessThanOrEqual(
+    await swarm.evaluate((node) => node.clientWidth),
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    page.viewportSize()!.width,
+  );
+  const verified = swarm.getByRole('checkbox', {
+    name: 'I verified these watchers are in the same Swarm cluster.',
+  });
+  await verified.check();
+  await swarm.getByRole('checkbox', { name: longWatcher }).uncheck();
+  await expect(verified).not.toBeChecked();
+  await swarm.getByRole('button', { name: 'Preview changes' }).click();
+  await expect(page.getByRole('button', { name: 'Save identity rule' })).toHaveCount(0);
+  await swarm.getByRole('checkbox', { name: longWatcher }).check();
+  await verified.check();
   await swarm.getByRole('button', { name: 'Preview changes' }).click();
   await expect(page.getByRole('button', { name: 'Save identity rule' })).toBeVisible();
 
@@ -256,11 +305,13 @@ test('previews and saves shared identity, then recovers from an edit in another 
   ).toBe(true);
   await page.getByRole('button', { name: 'Save identity rule' }).click();
   await expect(page.getByRole('alert')).toContainText('The identity rules changed.');
+  await expect(page.getByText('Reloading discards this draft.')).toBeVisible();
   await page.getByRole('button', { name: 'Reload identity setup' }).click();
+  await expect(setupHeading).toBeFocused();
   await page.getByRole('button', { name: 'Add Swarm cluster' }).click();
   await swarm.getByLabel('Cluster name').fill('fixture-cluster');
   await swarm.getByRole('checkbox', { name: 'swarm-node-a' }).check();
-  await swarm.getByRole('checkbox', { name: 'swarm-node-b' }).check();
+  await swarm.getByRole('checkbox', { name: longWatcher }).check();
   await swarm
     .getByRole('checkbox', { name: 'I verified these watchers are in the same Swarm cluster.' })
     .check();
@@ -269,7 +320,7 @@ test('previews and saves shared identity, then recovers from an edit in another 
   await expect(page.getByText('Identity rule saved.')).toBeVisible();
   const saved = await (await page.request.get(endpoint + '/identity')).json();
   expect(saved.checkouts).toEqual([]);
-  expect(saved.clusters).toEqual([{ name: 'fixture-cluster', watchers: ['swarm-node-a', 'swarm-node-b'] }]);
+  expect(saved.clusters).toEqual([{ name: 'fixture-cluster', watchers: ['swarm-node-a', longWatcher] }]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     page.viewportSize()!.width,
   );

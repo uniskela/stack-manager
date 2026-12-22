@@ -10,6 +10,6 @@ export const GET = defineRoute<Params>({ auth: 'user' }, ({ container, params })
 
 export const POST = defineRoute<Params, z.infer<typeof wudRulePreviewRequest>>(
   { auth: 'user', body: wudRulePreviewRequest },
-  ({ container, params, body, req }) =>
-    container.imageUpdates.previewReconciliationRules(params.workspaceId, body, req.signal),
+  ({ container, params, body, req, session }) =>
+    container.imageUpdates.previewReconciliationRules(params.workspaceId, body, session.user.id, req.signal),
 );

@@ -3,7 +3,7 @@ import type { WudReconciliationRules, WudRuleChange, WudRuleDraft } from '@/shar
 import { ValidationError } from '@/server/domain/errors';
 import type { WudReconciliationInput } from './wud-ports';
 
-export function wudRulePreviewId(key: string, rules: WudReconciliationRules) {
+export function wudRulePreviewFingerprint(key: string, rules: WudReconciliationRules) {
   return createHash('sha256')
     .update(JSON.stringify([key, rules]))
     .digest('hex');
