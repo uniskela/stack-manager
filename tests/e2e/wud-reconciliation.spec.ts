@@ -304,7 +304,8 @@ test('previews and saves shared identity, then recovers from an edit in another 
     ).ok(),
   ).toBe(true);
   await page.getByRole('button', { name: 'Save identity rule' }).click();
-  await expect(page.getByRole('alert')).toContainText('The identity rules changed.');
+  const matches = page.getByRole('region', { name: 'WUD matches', exact: true });
+  await expect(matches.getByRole('alert')).toContainText('The identity rules changed.');
   await expect(page.getByText('Reloading discards this draft.')).toBeVisible();
   await page.getByRole('button', { name: 'Reload identity setup' }).click();
   await expect(setupHeading).toBeFocused();
