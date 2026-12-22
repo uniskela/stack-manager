@@ -2,35 +2,31 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import type { WudMatchReason, WudReconciliationView } from '@/shared/wud-reconciliation';
+import type { WudMatchReason, WudReconciliationView, WudStackDecision } from '@/shared/wud-reconciliation';
 import { api, ApiError } from '@/ui/api';
 import { FormError } from '@/ui/form';
 import { Button } from '@/ui/primitives/button';
 
-const reasonText: Record<WudMatchReason, string> = {
-  destination: 'Configured deployment destination and source images agree.',
-  checkout: 'Configured checkout and source images agree.',
-  service_images: 'Matching services and images need host or checkout evidence.',
-  claimed: 'Another stack already has this match.',
-  conflicting_evidence: 'Deployment evidence disagrees. Check the watcher, labels and matching rules.',
-  multiple_targets: 'More than one deployment is plausible. Check the destination or checkout.',
-  multiple_stacks: 'This deployment matches more than one Git stack. Check the tracked sources.',
-  connection_changed: 'WUD was replaced or disconnected. Review and save the mapping for this connection.',
-  source_changed: 'The tracked repository, branch or Compose path changed. Review the saved mapping.',
-  target_missing: 'The saved deployment was absent from this scan. Check the watcher and WUD visibility.',
-  source_unavailable: 'Check that Git sync can read a valid committed Compose file.',
-  no_match: 'No observed deployment shares a named service and image repository.',
-  suppressed: 'You previously removed this match.',
+import { WudIdentityEditor } from './identity-setup';
+import { WudDecision, wudDecisionStatus } from './reconciliation-decision';
+
+const exceptionActions: Partial<Record<WudMatchReason, string>> = {
+  service_images: 'Verify deployment identity',
+  claimed: 'Resolve competing deployments',
+  conflicting_evidence: 'Resolve competing deployments',
+  multiple_targets: 'Resolve competing deployments',
+  multiple_stacks: 'Resolve competing deployments',
+  connection_changed: 'Review saved matches',
+  source_changed: 'Review saved matches',
+  target_missing: 'Check WUD visibility',
+  source_unavailable: 'Check Git sources',
+  no_match: 'Check WUD visibility',
 };
 
-const stackStatus = {
-  confirmed: 'Confirmed',
-  hold: 'Check saved match',
-  predicted: 'Likely match',
-  review: 'Review needed',
-  unmatched: 'No match',
-  suppressed: 'Unlinked',
-};
+function exceptionAction(stack: WudStackDecision) {
+  if (!['hold', 'review', 'unmatched'].includes(stack.status)) return 'Likely, saved and unlinked matches';
+  return (stack.reason && exceptionActions[stack.reason]) || 'Review deployment evidence';
+}
 
 const statusText: Record<WudReconciliationView['status'], string> = {
   disconnected: 'Connect WUD to run a report.',
@@ -104,6 +100,14 @@ export function WudReconciliationReport({
   const attention = report?.stacks.filter(
     ({ status }) => status === 'hold' || status === 'review' || status === 'unmatched',
   ).length;
+  const groups = new Map<string, WudStackDecision[]>();
+  for (const stack of report?.stacks ?? []) {
+    const action = exceptionAction(stack);
+    const group = groups.get(action) ?? [];
+    group.push(stack);
+    groups.set(action, group);
+  }
+
   return (
     <div className="stack">
       <div className="actions">
@@ -125,6 +129,16 @@ export function WudReconciliationReport({
         {view.readError === 'unavailable' ? ' Check the WUD connection.' : null}
       </output>
       <FormError message={error} />
+      {view.status !== 'disconnected' && (
+        <WudIdentityEditor
+          endpoint={endpoint}
+          onSaved={() => {
+            void api<WudReconciliationView>(endpoint)
+              .then((next) => setPolled({ initial, view: next }))
+              .catch(() => setError('The rule was saved. Could not check report status.'));
+          }}
+        />
+      )}
       {report ? (
         <details className="wud-reconciliation-details">
           <summary>
@@ -135,43 +149,29 @@ export function WudReconciliationReport({
               {report.observations} WUD observations · {report.unresolvedObservations} without usable
               deployment identity
             </p>
-            {report.stacks.length ? (
-              <ul className="list">
-                {report.stacks.map((stack) => (
-                  <li key={stack.stackId} className="stack">
-                    <strong>
-                      <Link href={`/w/${workspaceId}/stacks/${stack.stackId}/image-updates/setup`}>
-                        {stack.stackName}
-                      </Link>
-                    </strong>
-                    <p>
-                      {stackStatus[stack.status]}. {stack.reason ? reasonText[stack.reason] : null}
-                    </p>
-                    {stack.targets.length && stack.status !== 'confirmed' && stack.status !== 'suppressed' ? (
-                      <ul>
-                        {stack.targets.map((target) => (
-                          <li
-                            key={JSON.stringify([
-                              target.kind,
-                              target.cluster,
-                              target.watcher,
-                              target.project,
-                            ])}
-                          >
-                            {target.kind === 'swarm' ? 'Swarm' : 'Compose'} · {target.project} ·{' '}
-                            {target.cluster ?? target.watcher}
-                            {' · '}
-                            {target.matchedServices} matched services
-                          </li>
-                        ))}
-                        {stack.targetCount > stack.targets.length ? (
-                          <li>{stack.targetCount - stack.targets.length} more candidates</li>
-                        ) : null}
-                      </ul>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+            {groups.size ? (
+              [...groups]
+                .sort(([left], [right]) => left.localeCompare(right))
+                .map(([action, stacks]) => (
+                  <details key={action}>
+                    <summary>
+                      {action} ({stacks.length})
+                    </summary>
+                    <ul className="list">
+                      {stacks.map((stack) => (
+                        <li key={stack.stackId} className="stack">
+                          <strong>
+                            <Link href={`/w/${workspaceId}/stacks/${stack.stackId}/image-updates/setup`}>
+                              {stack.stackName}
+                            </Link>
+                          </strong>
+                          <p>{wudDecisionStatus[stack.status]}</p>
+                          <WudDecision decision={stack} />
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ))
             ) : (
               <p>Add a tracked stack to compare its Git source with WUD.</p>
             )}

@@ -42,7 +42,12 @@ export interface WudReconciliationInput {
   report: WudReconciliationReport | null;
   reportKey: string | null;
   stacks: (Stack &
-    WudSourceScope & { head: string | null; binding: WudStackBinding | null; suppressed: boolean })[];
+    WudSourceScope & {
+      repositoryName: string;
+      head: string | null;
+      binding: WudStackBinding | null;
+      suppressed: boolean;
+    })[];
 }
 
 export function wudReconciliationKey(input: WudReconciliationInput): string {
@@ -119,8 +124,7 @@ export interface WudRepository {
   ): Promise<boolean>;
   saveReconciliationRules(
     workspaceId: string,
-    connectionRevision: string,
-    previousRulesRevision: string | null,
+    inputKey: string,
     revision: string,
     rules: WudReconciliationRules,
     reconcile?: EnqueueJobInput,

@@ -76,7 +76,7 @@ docker compose ps   # wait for "healthy"
 The container listens on `127.0.0.1:3000` by default. Point your reverse proxy at it, or change `STACK_MANAGER_BIND`
 if the proxy runs on another host. Then open the app and continue with [Getting started](getting-started.md).
 
-If you use WUD, give Stack Manager access to its HTTPS API and a read-scoped token. Configure it under **Settings → WUD**, then open **Image updates → WUD matches** to see the automatic report or run one on demand. Stack Manager continues to run with its Git connection alone. [Plan image updates](getting-started.md#plan-image-updates).
+If you use WUD, give Stack Manager access to its HTTPS API and a read-scoped token. Configure it under **Settings → WUD**, then open **Image updates → WUD matches** to see the automatic report or run one on demand. Use **Set up deployment identity** there to preview and save a verified shared checkout or Swarm cluster rule. Stack Manager continues to run with its Git connection alone. [Plan image updates](getting-started.md#plan-image-updates).
 
 ## Image tags
 

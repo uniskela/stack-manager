@@ -1,0 +1,398 @@
+'use client';
+
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import type {
+  WudIdentitySetup,
+  WudRuleChange,
+  WudRuleDraft,
+  WudRulePreview,
+} from '@/shared/wud-reconciliation';
+import { api, ApiError } from '@/ui/api';
+import { FormError } from '@/ui/form';
+import { Button } from '@/ui/primitives/button';
+import { WudDecision, wudDecisionStatus } from './reconciliation-decision';
+
+type RuleSelection = Pick<WudRuleChange, 'kind' | 'index'>;
+
+export function WudIdentityEditor({
+  endpoint,
+  onSaved,
+}: Readonly<{ endpoint: string; onSaved: () => void }>) {
+  const [setup, setSetup] = useState<WudIdentitySetup | null>(null);
+  const [selection, setSelection] = useState<RuleSelection | null>(null);
+  const [preview, setPreview] = useState<{ draft: WudRuleDraft; result: WudRulePreview } | null>(null);
+  const [activity, setActivity] = useState<'load' | 'preview' | 'save' | null>(null);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [needsReload, setNeedsReload] = useState(false);
+  const savedStatus = useRef<HTMLOutputElement>(null);
+  useEffect(() => {
+    if (message) savedStatus.current?.focus();
+  }, [message]);
+
+  function handleError(cause: unknown, fallback: string) {
+    if (cause instanceof ApiError && cause.code === 'wud_rules_changed') setNeedsReload(true);
+    setError(cause instanceof ApiError ? cause.message : fallback);
+  }
+
+  async function open() {
+    setActivity('load');
+    setError('');
+    setMessage('');
+    try {
+      setSetup(await api<WudIdentitySetup>(endpoint + '/identity'));
+      setNeedsReload(false);
+      setSelection(null);
+      setPreview(null);
+    } catch (cause) {
+      handleError(cause, 'Could not load identity setup.');
+    } finally {
+      setActivity(null);
+    }
+  }
+
+  function edit(next: RuleSelection | null) {
+    setSelection(next);
+    setError('');
+    setMessage('');
+    setPreview(null);
+  }
+
+  async function check(change: WudRuleChange) {
+    if (!setup) return;
+    const draft = { expectedRevision: setup.revision, expectedRulesRevision: setup.rulesRevision, change };
+    setActivity('preview');
+    setError('');
+    setMessage('');
+    setPreview(null);
+    try {
+      const result = await api<WudRulePreview>(endpoint + '/identity', { method: 'POST', body: draft });
+      setPreview({ draft, result });
+    } catch (cause) {
+      handleError(cause, 'Could not preview the rule.');
+    } finally {
+      setActivity(null);
+    }
+  }
+
+  async function save() {
+    if (!preview) return;
+    setActivity('save');
+    setError('');
+    try {
+      await api(endpoint, {
+        method: 'PUT',
+        body: { ...preview.draft, previewId: preview.result.previewId },
+      });
+      setSetup(null);
+      edit(null);
+      setMessage('Identity rule saved.');
+      onSaved();
+    } catch (cause) {
+      setPreview(null);
+      handleError(cause, 'Could not save the rule.');
+    } finally {
+      setActivity(null);
+    }
+  }
+
+  const blocked = activity !== null || needsReload;
+  const hasCheckout = Boolean(setup?.checkoutWatchers.length && setup.gitScopes.length);
+  return (
+    <div className="stack wud-reconciliation-details">
+      {setup && (
+        <div className="stack">
+          <p className="muted">
+            Set up shared identity once for stacks on the same checkout or Swarm cluster. Rules inform
+            reports.
+          </p>
+          <div className="actions">
+            {hasCheckout && (
+              <Button onClick={() => edit({ kind: 'checkout', index: null })} disabled={blocked}>
+                Add shared checkout
+              </Button>
+            )}
+            {!!setup.swarmWatchers.length && (
+              <Button onClick={() => edit({ kind: 'cluster', index: null })} disabled={blocked}>
+                Add Swarm cluster
+              </Button>
+            )}
+          </div>
+          {!hasCheckout && !setup.swarmWatchers.length && (
+            <p className="muted">
+              Add tracked Git stacks and run a report with Compose checkout or Swarm observations to set up
+              shared identity.
+            </p>
+          )}
+          {(setup.checkouts.length > 0 || setup.clusters.length > 0) && (
+            <ul className="list" aria-label="Saved identity rules">
+              {setup.checkouts.map(({ watcher, repositoryId, branch }, index) => {
+                const repository = setup.gitScopes.find((scope) => scope.repositoryId === repositoryId);
+                return (
+                  <li className="stack" key={index}>
+                    <span>
+                      Checkout {index + 1} · {watcher} · {repository?.name ?? 'Former repository'} · {branch}
+                    </span>
+                    <Button size="sm" disabled={blocked} onClick={() => edit({ kind: 'checkout', index })}>
+                      Edit checkout {index + 1}
+                    </Button>
+                  </li>
+                );
+              })}
+              {setup.clusters.map(({ name, watchers }, index) => (
+                <li className="stack" key={name}>
+                  <span>
+                    {name} · {watchers.join(', ')}
+                  </span>
+                  <Button size="sm" disabled={blocked} onClick={() => edit({ kind: 'cluster', index })}>
+                    Edit {name}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {selection && (
+            <IdentityRuleForm
+              key={selection.kind + ':' + selection.index}
+              selection={selection}
+              setup={setup}
+              disabled={blocked}
+              onChange={() => setPreview(null)}
+              onPreview={(change) => void check(change)}
+              onCancel={() => edit(null)}
+            />
+          )}
+          {preview && (
+            <div className="stack">
+              <output>
+                {preview.result.decisions.length === 0
+                  ? 'No current match decisions would change.'
+                  : `${preview.result.decisions.length} match decisions would change.`}
+              </output>
+              {!!preview.result.decisions.length && (
+                <ul className="list">
+                  {preview.result.decisions.map(({ before, after }) => (
+                    <li className="stack" key={after.stackId}>
+                      <strong>{after.stackName}</strong>
+                      <span>
+                        {wudDecisionStatus[before.status]} → {wudDecisionStatus[after.status]}
+                      </span>
+                      <WudDecision decision={after} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Button
+                variant="primary"
+                loading={activity === 'save'}
+                disabled={blocked}
+                onClick={() => void save()}
+              >
+                {'change' in preview.draft && preview.draft.change.value === null
+                  ? 'Save rule removal'
+                  : 'Save identity rule'}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {(!setup || needsReload) && (
+        <Button loading={activity === 'load'} disabled={activity !== null} onClick={() => void open()}>
+          {needsReload ? 'Reload identity setup' : 'Set up deployment identity'}
+        </Button>
+      )}
+      {setup && (
+        <Button
+          disabled={activity !== null}
+          onClick={() => {
+            setSetup(null);
+            edit(null);
+          }}
+        >
+          Close identity setup
+        </Button>
+      )}
+      <output ref={savedStatus} tabIndex={-1}>
+        {activity === 'preview' ? 'Checking match decisions…' : message}
+      </output>
+      <FormError message={error} />
+    </div>
+  );
+}
+
+function IdentityRuleForm({
+  selection: { kind, index },
+  setup,
+  disabled,
+  onChange,
+  onPreview,
+  onCancel,
+}: Readonly<{
+  selection: RuleSelection;
+  setup: WudIdentitySetup;
+  disabled: boolean;
+  onChange: () => void;
+  onPreview: (change: WudRuleChange) => void;
+  onCancel: () => void;
+}>) {
+  const id = useId();
+  const checkout = kind === 'checkout' && index !== null ? setup.checkouts[index] : undefined;
+  const cluster = kind === 'cluster' && index !== null ? setup.clusters[index] : undefined;
+  const watchers = [...new Set([...(checkout ? [checkout.watcher] : []), ...setup.checkoutWatchers])];
+  const usedSwarmWatchers = new Set(setup.clusters.flatMap((rule, i) => (i === index ? [] : rule.watchers)));
+  const swarmWatchers = [...new Set([...(cluster?.watchers ?? []), ...setup.swarmWatchers])].filter(
+    (watcher) => !usedSwarmWatchers.has(watcher),
+  );
+  const scopeIndex = setup.gitScopes.findIndex(
+    ({ repositoryId, branch }) => checkout?.repositoryId === repositoryId && checkout.branch === branch,
+  );
+
+  const [selectedWatchers, setSelectedWatchers] = useState(
+    cluster?.watchers ?? (swarmWatchers.length === 1 ? swarmWatchers : []),
+  );
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (kind === 'checkout') {
+      const scope = setup.gitScopes[Number(data.get('gitScope'))];
+      if (!scope) return;
+      onPreview({
+        kind,
+        index,
+        value: {
+          repositoryId: scope.repositoryId,
+          branch: scope.branch,
+          watcher: String(data.get('watcher')),
+          root: String(data.get('root')).trim(),
+        },
+      });
+    } else {
+      onPreview({
+        kind,
+        index,
+        value: { name: String(data.get('name')).trim(), watchers: selectedWatchers },
+      });
+    }
+  }
+
+  return (
+    <form className="stack" onSubmit={submit} onChange={onChange}>
+      <fieldset className="stack" disabled={disabled}>
+        <legend>{kind === 'checkout' ? 'Shared Compose checkout' : 'Verified Swarm cluster'}</legend>
+        {kind === 'checkout' ? (
+          <>
+            <div className="field">
+              <label htmlFor={id + '-watcher'}>WUD watcher</label>
+              <select
+                id={id + '-watcher'}
+                name="watcher"
+                defaultValue={checkout?.watcher ?? (watchers.length === 1 ? watchers[0] : '')}
+                required
+              >
+                <option value="" disabled>
+                  Choose a watcher
+                </option>
+                {watchers.map((watcher) => (
+                  <option key={watcher}>{watcher}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={id + '-git'}>Tracked repository and branch</label>
+              <select
+                id={id + '-git'}
+                name="gitScope"
+                defaultValue={scopeIndex >= 0 ? String(scopeIndex) : setup.gitScopes.length === 1 ? '0' : ''}
+                required
+              >
+                <option value="" disabled>
+                  Choose a repository and branch
+                </option>
+                {setup.gitScopes.map((scope, i) => (
+                  <option key={JSON.stringify([scope.repositoryId, scope.branch])} value={i}>
+                    {scope.name} · {scope.branch}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={id + '-root'}>Verified checkout path</label>
+              <input
+                id={id + '-root'}
+                name="root"
+                aria-describedby={id + '-root-hint'}
+                required
+                maxLength={512}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <span className="hint" id={id + '-root-hint'}>
+                {checkout ? 'Enter the full path to replace this saved checkout. ' : ''}
+                Use the absolute folder your deployment record confirms contains this Git checkout.
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="field">
+              <label htmlFor={id + '-name'}>Cluster name</label>
+              <input
+                id={id + '-name'}
+                name="name"
+                aria-describedby={id + '-name-hint'}
+                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}"
+                defaultValue={cluster?.name}
+                placeholder="e.g. swarm-west"
+                required
+                maxLength={128}
+                spellCheck={false}
+              />
+              <span className="hint" id={id + '-name-hint'}>
+                Use letters, numbers, dashes, underscores or dots.
+              </span>
+            </div>
+            <div role="group" aria-label="Watchers in this cluster" className="stack">
+              {swarmWatchers.length ? (
+                swarmWatchers.map((watcher) => (
+                  <label className="check-row" key={watcher}>
+                    <input
+                      type="checkbox"
+                      name="swarmWatcher"
+                      value={watcher}
+                      checked={selectedWatchers.includes(watcher)}
+                      onChange={({ target }) =>
+                        setSelectedWatchers((current) =>
+                          target.checked ? [...current, watcher] : current.filter((item) => item !== watcher),
+                        )
+                      }
+                    />
+                    {watcher}
+                  </label>
+                ))
+              ) : (
+                <p>All observed Swarm watchers already belong to a saved cluster.</p>
+              )}
+            </div>
+            <label className="check-row">
+              <input type="checkbox" required />I verified these watchers are in the same Swarm cluster.
+            </label>
+          </>
+        )}
+        <div className="actions">
+          <Button
+            type="submit"
+            disabled={kind === 'checkout' ? !setup.gitScopes.length : !selectedWatchers.length}
+          >
+            Preview changes
+          </Button>
+          {index !== null && (
+            <Button onClick={() => onPreview({ kind, index, value: null })}>Preview removal</Button>
+          )}
+          <Button onClick={onCancel} variant="ghost">
+            Cancel
+          </Button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}

@@ -171,15 +171,23 @@ Any rollout, deployment, or automatic mapping write enablement remains subject t
 
 ## P1 operator evidence and recovery
 
-The report starts with the available Compose and Swarm labels. Sites with repeated project names can supply
-trusted evidence through the authenticated `PUT /api/workspaces/{workspaceId}/image-updates/reconciliation`
-endpoint. Use the current WUD connection revision as `expectedRevision` and send a complete `rules` object.
-An empty array clears that rule category. Supply tracked repository IDs, tracked branch names and exact
-repo-relative Compose paths. Use the watcher values WUD reports.
+The report starts with the available Compose and Swarm labels. **Set up deployment identity** in **WUD
+matches** lets the operator preview shared checkout and cluster changes. The editor lists observed watcher
+names, tracked Git scopes and saved rule summaries. It does not return checkout paths from WUD or echo saved
+paths. To edit a saved checkout, enter the verified path again.
+
+Authenticated API clients can also submit a complete `rules` document. Read the connection revision and rules
+revision using `GET /api/workspaces/{workspaceId}/image-updates/reconciliation/identity`, then POST the draft to
+that endpoint. An empty array clears that rule category. Supply tracked repository IDs, tracked branch names
+and exact repo-relative Compose paths. Use the watcher values WUD reports. After reviewing the preview, PUT the
+same draft plus the returned `previewId` to `/api/workspaces/{workspaceId}/image-updates/reconciliation`. If
+inputs change, fetch current revisions and preview again. Save queues the existing durable report, with no
+mapping or publication operation.
 
 ```json
 {
   "expectedRevision": "00000000-0000-4000-8000-000000000001",
+  "expectedRulesRevision": null,
   "rules": {
     "destinations": [
       {

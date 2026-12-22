@@ -8,7 +8,13 @@ import {
   type WudMappingSaveResult,
 } from '@/shared/image-updates';
 import { wudServiceEvidence } from '@/shared/wud-snapshot';
-import type { WudReconciliationRules, WudReconciliationView } from '@/shared/wud-reconciliation';
+import type {
+  WudIdentitySetup,
+  WudReconciliationRules,
+  WudReconciliationView,
+  WudRuleDraft,
+  WudRulePreview,
+} from '@/shared/wud-reconciliation';
 import type { Clock } from '@/server/domain/clock';
 import { ConflictError, isAppError, NotFoundError, ValidationError } from '@/server/domain/errors';
 import type { Job } from '@/server/domain/job';
@@ -21,7 +27,12 @@ import type { JobQueue } from './job-queue';
 import type { StackRepository, WorkspaceRepository } from './ports';
 import { readConcurrently } from './read-concurrently';
 import type { SourceService } from './source-service';
-import { evaluateWudIdentity, savedComposeConflicts } from './wud-identity';
+import {
+  evaluateWudIdentity,
+  observedWudIdentityWatchers,
+  savedComposeConflicts,
+  type WudIdentitySource,
+} from './wud-identity';
 import {
   wudReconciliationKey,
   type WudConnection,
@@ -30,6 +41,7 @@ import {
   type WudStackBinding,
 } from './wud-ports';
 import { summarizeWudInventory, summarizeWudSnapshot, type WudStackInventory } from './wud-reconciliation';
+import { wudDraftRules, wudRulePreviewId } from './wud-rule-draft';
 
 export const WUD_REFRESH_JOB = 'wud_refresh';
 export const WUD_RECONCILE_JOB = 'wud_reconcile';
@@ -49,6 +61,7 @@ const bindingView = (binding: WudBinding | null) =>
 export class ImageUpdateService {
   #timer: ReturnType<typeof setInterval> | null = null;
   #scan: Promise<void> | null = null;
+  #rulePreviews = new Set<string>();
 
   constructor(
     private readonly repo: WudRepository,
@@ -225,11 +238,23 @@ export class ImageUpdateService {
       input = await this.repo.reconciliationInput(workspaceId);
       if (input?.connection.revision !== revision) return;
     }
-    const { connection, rules, stacks } = input;
     const key = wudReconciliationKey(input);
     // Retry read failures at the same Git head, while caching known unavailable source.
     if (input.reportKey === key && !input.report?.sourceReadFailures) return;
-    const reads = await readConcurrently(stacks, 8, async (stack) => {
+    const reads = await this.#readReconciliationSources(input, signal);
+    const report = this.#evaluateReconciliation(input, reads, input.rules);
+    if (!(await this.repo.saveReconciliation(workspaceId, key, report, job, this.clock.now())))
+      throw new Error('WUD reconciliation inputs or the worker lease changed.');
+  }
+
+  async #readReconciliationSources(
+    input: WudReconciliationInput,
+    signal: AbortSignal,
+    onSourceChanged = () => {
+      throw new Error('Tracked Git source changed during reconciliation.');
+    },
+  ): Promise<{ readFailed: boolean; source: WudIdentitySource }[]> {
+    const reads = await readConcurrently(input.stacks, 8, async (stack) => {
       signal.throwIfAborted();
       let readFailed = false;
       const file = stack.head
@@ -239,8 +264,7 @@ export class ImageUpdateService {
           })
         : null;
       signal.throwIfAborted();
-      if (file && file.commitSha !== stack.head)
-        throw new Error('Tracked Git source changed during reconciliation.');
+      if (file && file.commitSha !== stack.head) onSourceChanged();
       const services = file?.images?.flatMap(({ name, image }) => {
         const repository = image ? imageReference(image)?.repository : null;
         return repository ? [{ name, repository }] : [];
@@ -251,6 +275,14 @@ export class ImageUpdateService {
       };
     });
     signal.throwIfAborted();
+    return reads;
+  }
+
+  #evaluateReconciliation(
+    { connection }: WudReconciliationInput,
+    reads: { readFailed: boolean; source: WudIdentitySource }[],
+    rules: WudReconciliationRules,
+  ) {
     const report = evaluateWudIdentity(
       connection.sourceId,
       connection.observations,
@@ -259,45 +291,108 @@ export class ImageUpdateService {
       this.clock.now(),
     );
     report.sourceReadFailures = reads.filter(({ readFailed }) => readFailed).length;
-    if (!(await this.repo.saveReconciliation(workspaceId, key, report, job, this.clock.now())))
-      throw new Error('WUD reconciliation inputs or the worker lease changed.');
+    return report;
+  }
+
+  async reconciliationIdentity(workspaceId: string): Promise<WudIdentitySetup> {
+    await this.#requireWorkspace(workspaceId);
+    const input = await this.repo.reconciliationInput(workspaceId);
+    if (!input) throw new NotFoundError('WUD connection not found.');
+    const gitScopes = new Map<string, WudIdentitySetup['gitScopes'][number]>();
+    for (const { repositoryId, branch, repositoryName } of input.stacks) {
+      gitScopes.set(JSON.stringify([repositoryId, branch]), { repositoryId, name: repositoryName, branch });
+    }
+    return {
+      ...observedWudIdentityWatchers(input.connection.observations),
+      revision: input.connection.revision,
+      rulesRevision: input.rulesRevision,
+      gitScopes: [...gitScopes.values()].sort((left, right) => left.name.localeCompare(right.name)),
+      checkouts: input.rules.checkouts.map(({ watcher, repositoryId, branch }) => ({
+        watcher,
+        repositoryId,
+        branch,
+      })),
+      clusters: input.rules.clusters,
+    };
+  }
+
+  async #ruleInput(workspaceId: string, draft: WudRuleDraft) {
+    await this.#requireWorkspace(workspaceId);
+    const input = await this.repo.reconciliationInput(workspaceId);
+    if (input?.connection.revision !== draft.expectedRevision)
+      throw new ConflictError('The WUD connection changed. Reopen identity setup.', 'wud_rules_changed');
+    if (input.rulesRevision !== draft.expectedRulesRevision)
+      throw new ConflictError('The identity rules changed. Reopen identity setup.', 'wud_rules_changed');
+    if (isStaleSnapshot(input.connection, this.clock.now()))
+      throw new ConflictError(
+        'Run the reconciliation report for fresh WUD observations, then preview again.',
+      );
+    return input;
+  }
+
+  async previewReconciliationRules(
+    workspaceId: string,
+    draft: WudRuleDraft,
+    signal: AbortSignal,
+  ): Promise<WudRulePreview> {
+    const input = await this.#ruleInput(workspaceId, draft);
+    const rules = wudDraftRules(input, draft);
+    const key = wudReconciliationKey(input);
+    if (this.#rulePreviews.has(workspaceId)) throw new ConflictError('A preview is already running.');
+    this.#rulePreviews.add(workspaceId);
+    try {
+      const reads = await this.#readReconciliationSources(input, signal, () => {
+        throw new ConflictError('Tracked Git source changed. Preview again.');
+      });
+      if (reads.some(({ readFailed }) => readFailed))
+        throw new ConflictError('A Git stack could not be read. Try the preview again.');
+      const latest = await this.#ruleInput(workspaceId, draft);
+      signal.throwIfAborted();
+      if (wudReconciliationKey(latest) !== key)
+        throw new ConflictError('Reconciliation inputs changed. Preview again.');
+
+      const before = this.#evaluateReconciliation(input, reads, input.rules);
+      const after = this.#evaluateReconciliation(input, reads, rules);
+      const previous = new Map(before.stacks.map((stack) => [stack.stackId, stack]));
+      const decisions = after.stacks.flatMap((stack) => {
+        const from = previous.get(stack.stackId);
+        if (!from) return [];
+        const change =
+          from.status !== stack.status ||
+          from.reason !== stack.reason ||
+          (stack.status !== 'confirmed' &&
+            stack.status !== 'suppressed' &&
+            (from.targetCount !== stack.targetCount ||
+              JSON.stringify(from.targets) !== JSON.stringify(stack.targets)));
+        return change ? [{ before: from, after: stack }] : [];
+      });
+      return { previewId: wudRulePreviewId(key, rules), decisions };
+    } finally {
+      this.#rulePreviews.delete(workspaceId);
+    }
   }
 
   async saveReconciliationRules(
     workspaceId: string,
-    expectedRevision: string,
-    rules: WudReconciliationRules,
+    draft: WudRuleDraft,
+    previewId: string,
     actorUserId: string,
   ) {
-    const input = await this.repo.reconciliationInput(workspaceId);
-    if (input?.connection.revision !== expectedRevision)
-      throw new ConflictError('The WUD connection changed.');
-    const hasScope = (rule: { repositoryId: string; branch: string; composePath?: string }) =>
-      input.stacks.some(
-        (stack) =>
-          stack.repositoryId === rule.repositoryId &&
-          stack.branch === rule.branch &&
-          (rule.composePath === undefined || stack.composePath === rule.composePath),
-      );
-    if (![...rules.destinations, ...rules.checkouts].every(hasScope))
-      throw new ValidationError('Select a repository, branch and Compose path tracked in this workspace.');
-    const watchers = rules.clusters.flatMap((cluster) => cluster.watchers);
-    if (
-      new Set(watchers).size !== watchers.length ||
-      new Set(rules.clusters.map((cluster) => cluster.name)).size !== rules.clusters.length
-    )
-      throw new ValidationError('Each Swarm cluster and watcher must be listed once.');
+    const input = await this.#ruleInput(workspaceId, draft);
+    const rules = wudDraftRules(input, draft);
+    const key = wudReconciliationKey(input);
+    if (previewId !== wudRulePreviewId(key, rules))
+      throw new ConflictError('The rules or reconciliation inputs changed. Preview again.');
     if (
       !(await this.repo.saveReconciliationRules(
         workspaceId,
-        expectedRevision,
-        input.rulesRevision,
+        key,
         this.newId(),
         rules,
         this.#reconcileRequest(input.connection),
       ))
     )
-      throw new ConflictError('The WUD connection changed.');
+      throw new ConflictError('Reconciliation inputs changed. Preview again.');
     await this.audit.record({
       action: 'wud.reconciliation_rules_saved',
       actorUserId,

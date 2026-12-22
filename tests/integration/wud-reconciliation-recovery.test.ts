@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as identitySetup from '@/app/api/workspaces/[workspaceId]/image-updates/reconciliation/identity/route';
+import * as reportRoute from '@/app/api/workspaces/[workspaceId]/image-updates/reconciliation/route';
 import * as stackUpdates from '@/app/api/workspaces/[workspaceId]/stacks/[stackId]/image-updates/route';
-import { WUD_RECONCILE_JOB } from '@/server/application/image-update-service';
+import { WUD_RECONCILE_JOB, WUD_REFRESH_JOB } from '@/server/application/image-update-service';
 import { AppError } from '@/server/domain/errors';
 import { sessionCookieName } from '@/server/http/cookies';
 import { openSqlite } from '@/server/persistence/sqlite/database';
@@ -23,23 +25,35 @@ afterEach(async () => {
   git = undefined;
 });
 
-async function arrange() {
+async function arrange(sharedCheckout = false) {
   git = await startGitServer();
   git.createRepo('fixture.git', ['main']);
   git.commitFiles('fixture.git', 'main', {
     'cache/compose.yaml': 'services:\n  cache: {image: redis:7.2}\n',
+    '.stack-manager/image-updates.json': JSON.stringify({
+      version: 1,
+      automation: { mode: 'publish', author: { name: 'Fixture', email: 'fixture@example.test' } },
+    }),
   });
   const snapshot = normalizeWudSnapshot([
     {
       watcher: wikiTarget.watcher,
-      labels: { 'com.docker.compose.project': wikiTarget.project, 'com.docker.compose.service': 'app' },
+      labels: {
+        'com.docker.compose.project': wikiTarget.project,
+        'com.docker.compose.service': 'app',
+        'com.docker.compose.project.config_files': '/synthetic/checkout/compose.yaml',
+      },
       image: { registry: { url: 'docker.io' }, name: 'library/nginx', tag: { value: '1.27' } },
       updateAvailable: true,
       result: { tag: '1.28' },
     },
     {
-      watcher: cacheTarget.watcher,
-      labels: { 'com.docker.compose.project': cacheTarget.project, 'com.docker.compose.service': 'cache' },
+      watcher: sharedCheckout ? wikiTarget.watcher : cacheTarget.watcher,
+      labels: {
+        'com.docker.compose.project': cacheTarget.project,
+        'com.docker.compose.service': 'cache',
+        'com.docker.compose.project.config_files': '/synthetic/checkout/cache/compose.yaml',
+      },
       image: { registry: { url: 'docker.io' }, name: 'library/redis', tag: { value: '7.2' } },
       updateAvailable: true,
       result: { tag: '7.4' },
@@ -183,24 +197,29 @@ describe('WUD reconciliation recovery', () => {
   it('suppresses only an actual unlink and clears that suppression on explicit rebind', async () => {
     const { h, actor, workspaceId, repository, wiki, connection } = await arrange();
     const { imageUpdates, worker, audit } = h.container;
-    await imageUpdates.saveReconciliationRules(
-      workspaceId,
-      connection.revision,
-      {
+    const draft = {
+      expectedRevision: connection.revision,
+      expectedRulesRevision: null,
+      rules: {
         destinations: [
           {
             repositoryId: repository.id,
             branch: 'main',
             composePath: wiki.composePath,
-            kind: 'compose',
+            kind: 'compose' as const,
             ...wikiTarget,
           },
         ],
         checkouts: [],
         clusters: [],
       },
-      actor.user.id,
+    };
+    const { previewId } = await imageUpdates.previewReconciliationRules(
+      workspaceId,
+      draft,
+      new AbortController().signal,
     );
+    await imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, actor.user.id);
     const unlink = () =>
       call(stackUpdates.DELETE, {
         method: 'DELETE',
@@ -279,5 +298,294 @@ describe('WUD reconciliation recovery', () => {
     expect(queue.counts.suggestions).toBe(0);
     expect(await imageUpdates.stack(workspaceId, wiki.id)).toMatchObject(heldWiki);
     expect(await imageUpdates.stack(workspaceId, cache.id)).toMatchObject(activeCache);
+  });
+});
+
+describe('Workspace identity rules', () => {
+  it('previews shared coverage and saves only the exact current draft through authenticated routes', async () => {
+    const { h, read, actor, workspaceId, repository, wiki, cache, connection } = await arrange(true);
+    const { worker, workspaces, imageUpdates, jobs } = h.container;
+    const request = { cookie: `${sessionCookieName(h.config)}=${actor.token}`, params: { workspaceId } };
+    const checkout = {
+      watcher: wikiTarget.watcher,
+      repositoryId: repository.id,
+      branch: 'main',
+      root: '/synthetic/checkout',
+    };
+    const draft = {
+      expectedRevision: connection.revision,
+      expectedRulesRevision: null,
+      change: { kind: 'checkout', index: null, value: checkout },
+    };
+    const post = (body: unknown) => call(identitySetup.POST, { ...request, method: 'POST', body });
+    const put = (body: unknown) => call(reportRoute.PUT, { ...request, method: 'PUT', body });
+    const store = openSqlite(h.config.databasePath);
+    try {
+      expect(await worker.runOnce()).toBe(true);
+      const before = await imageUpdates.reconciliation(workspaceId);
+      const setup = await call(identitySetup.GET, request);
+      expect(setup.status).toBe(200);
+      expect(setup.json).toEqual({
+        revision: connection.revision,
+        rulesRevision: null,
+        checkoutWatchers: ['host-a'],
+        swarmWatchers: [],
+        gitScopes: [{ repositoryId: repository.id, name: repository.name, branch: 'main' }],
+        checkouts: [],
+        clusters: [],
+      });
+      expect(setup.text).not.toMatch(/fixture-read-only|synthetic\/checkout|https:\/\//);
+      const other = await workspaces.create({ name: 'Other workspace' }, actor.user.id);
+      const otherConnection = await imageUpdates.configure(
+        other.id,
+        { baseUrl: 'https://other.example.test', token, expectedRevision: null },
+        actor.user.id,
+      );
+      expect((await call(identitySetup.GET, { params: request.params })).status).toBe(401);
+      expect(
+        (await call(identitySetup.POST, { method: 'POST', params: request.params, body: draft })).status,
+      ).toBe(401);
+      expect(
+        (
+          await call(identitySetup.POST, {
+            ...request,
+            method: 'POST',
+            origin: 'https://elsewhere.example',
+            body: draft,
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(reportRoute.PUT, {
+            method: 'PUT',
+            params: request.params,
+            body: { ...draft, previewId: 'a'.repeat(64) },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await call(reportRoute.PUT, {
+            ...request,
+            method: 'PUT',
+            origin: 'https://elsewhere.example',
+            body: { ...draft, previewId: 'a'.repeat(64) },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(identitySetup.POST, {
+            ...request,
+            params: { workspaceId: other.id },
+            method: 'POST',
+            body: { ...draft, expectedRevision: otherConnection.revision },
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await post({
+            ...draft,
+            change: { ...draft.change, value: { ...checkout, root: '/synthetic/../outside' } },
+          })
+        ).status,
+      ).toBe(400);
+      expect((await put(draft)).status).toBe(400);
+
+      const preview = await post(draft);
+      expect(preview.status).toBe(200);
+      expect(preview.text).not.toContain(checkout.root);
+      expect(preview.json.decisions).toHaveLength(2);
+      for (const stack of [wiki, cache]) {
+        expect(preview.json.decisions).toContainEqual(
+          expect.objectContaining({
+            after: expect.objectContaining({ stackId: stack.id, status: 'predicted', reason: 'checkout' }),
+          }),
+        );
+      }
+      expect(await imageUpdates.reconciliation(workspaceId)).toEqual(before);
+      expect((await call(identitySetup.GET, request)).json.checkouts).toEqual([]);
+      expect(
+        (
+          await put({
+            ...draft,
+            change: { ...draft.change, value: { ...checkout, root: '/synthetic/different' } },
+            previewId: preview.json.previewId,
+          })
+        ).status,
+      ).toBe(409);
+      expect((await put({ ...draft, previewId: preview.json.previewId })).status).toBe(200);
+      expect((await put({ ...draft, previewId: preview.json.previewId })).json.error.code).toBe(
+        'wud_rules_changed',
+      );
+      expect((await post(draft)).json.error.code).toBe('wud_rules_changed');
+
+      const updatedSetup = await call(identitySetup.GET, request);
+      expect(updatedSetup.json.checkouts).toEqual([
+        { watcher: wikiTarget.watcher, repositoryId: repository.id, branch: 'main' },
+      ]);
+      expect(updatedSetup.text).not.toContain(checkout.root);
+      expect(updatedSetup.json.rulesRevision).not.toBeNull();
+      while (await worker.runOnce()) {
+        /* Drain report-only jobs. */
+      }
+      const current = await imageUpdates.reconciliation(workspaceId);
+      expect(current.status).toBe('current');
+      expect(current.report?.stacks.every(({ status }) => status === 'predicted')).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2); // Initial connection for each workspace only.
+      expect(await jobs.latestFor(`${WUD_REFRESH_JOB}:${workspaceId}:${connection.revision}`)).toBeNull();
+      for (const table of ['wud_stack_bindings', 'source_drafts', 'deployment_attempts']) {
+        expect(store.db.$client.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it('invalidates previews on binding or connection changes and preserves a confirmed choice and unlink', async () => {
+    const { h, actor, workspaceId, wiki, cache, connection, repository } = await arrange();
+    const { imageUpdates, worker } = h.container;
+    const signal = new AbortController().signal;
+    const draft = {
+      expectedRevision: connection.revision,
+      expectedRulesRevision: null,
+      change: {
+        kind: 'checkout' as const,
+        index: null,
+        value: {
+          watcher: cacheTarget.watcher,
+          repositoryId: repository.id,
+          branch: 'main',
+          root: '/synthetic/checkout',
+        },
+      },
+    };
+    await imageUpdates.setBinding(workspaceId, wiki.id, wikiTarget, actor.user.id);
+    const { previewId } = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    await imageUpdates.setBinding(workspaceId, cache.id, cacheTarget, actor.user.id);
+    await imageUpdates.setBinding(workspaceId, cache.id, null, actor.user.id);
+    await expect(
+      imageUpdates.saveReconciliationRules(workspaceId, draft, previewId, actor.user.id),
+    ).rejects.toThrow('Preview again');
+    const next = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    expect(next.decisions).toEqual([]);
+    await imageUpdates.saveReconciliationRules(workspaceId, draft, next.previewId, actor.user.id);
+    while (await worker.runOnce()) {
+      /* Drain report-only jobs. */
+    }
+    expect((await imageUpdates.reconciliation(workspaceId)).report?.stacks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stackId: wiki.id, status: 'confirmed' }),
+        expect.objectContaining({ stackId: cache.id, status: 'suppressed' }),
+      ]),
+    );
+
+    const { rulesRevision } = await imageUpdates.reconciliationIdentity(workspaceId);
+    const removal = {
+      ...draft,
+      expectedRulesRevision: rulesRevision,
+      change: { kind: 'checkout' as const, index: 0, value: null },
+    };
+    const last = await imageUpdates.previewReconciliationRules(workspaceId, removal, signal);
+    await imageUpdates.configure(
+      workspaceId,
+      {
+        baseUrl: 'https://replacement.example.test',
+        token,
+        expectedRevision: connection.revision,
+      },
+      actor.user.id,
+    );
+    await expect(
+      imageUpdates.saveReconciliationRules(workspaceId, removal, last.previewId, actor.user.id),
+    ).rejects.toThrow('connection changed');
+    expect((await imageUpdates.reconciliationIdentity(workspaceId)).checkouts).toEqual([]);
+    expect((await imageUpdates.stack(workspaceId, wiki.id)).binding).toEqual(wikiTarget);
+    expect((await imageUpdates.stack(workspaceId, cache.id)).binding).toBeNull();
+  });
+
+  it('groups verified Swarm watchers in reports without producing bindings or Git tag suggestions', async () => {
+    const { h, actor, workspaceId, wiki, connection, repository, read } = await arrange();
+    const { imageUpdates, worker } = h.container;
+    const signal = new AbortController().signal;
+    const watchers = ['swarm-a', 'swarm-b'];
+    read.mockResolvedValue(
+      normalizeWudSnapshot(
+        watchers.map((watcher) => ({
+          watcher,
+          labels: {
+            'com.docker.stack.namespace': 'swarm-wiki',
+            'com.docker.swarm.service.name': 'swarm-wiki_app',
+            'com.docker.swarm.service.id': 'fixture-service',
+          },
+          image: { registry: { url: 'docker.io' }, name: 'library/nginx', tag: { value: '1.27' } },
+          updateAvailable: true,
+          result: { tag: '1.28' },
+        })),
+      ),
+    );
+    const current = await imageUpdates.configure(
+      workspaceId,
+      {
+        baseUrl: 'https://wud.example.test',
+        token,
+        expectedRevision: connection.revision,
+      },
+      actor.user.id,
+    );
+    const setup = await imageUpdates.reconciliationIdentity(workspaceId);
+    expect(setup.swarmWatchers).toEqual(watchers);
+    const draft = {
+      expectedRevision: current.revision,
+      expectedRulesRevision: setup.rulesRevision,
+      rules: {
+        destinations: [
+          {
+            repositoryId: repository.id,
+            branch: 'main',
+            composePath: wiki.composePath,
+            watcher: watchers[0]!,
+            project: 'swarm-wiki',
+            kind: 'swarm' as const,
+          },
+        ],
+        clusters: [{ name: 'fixture-cluster', watchers }],
+        checkouts: [],
+      },
+    };
+    const preview = await imageUpdates.previewReconciliationRules(workspaceId, draft, signal);
+    expect(preview.decisions).toContainEqual({
+      before: expect.objectContaining({ stackId: wiki.id, status: 'review', targetCount: 2 }),
+      after: expect.objectContaining({
+        stackId: wiki.id,
+        status: 'predicted',
+        targetCount: 1,
+        targets: [expect.objectContaining({ cluster: 'fixture-cluster', kind: 'swarm' })],
+      }),
+    });
+    await imageUpdates.saveReconciliationRules(workspaceId, draft, preview.previewId, actor.user.id);
+    const persisted = await imageUpdates.reconciliationIdentity(workspaceId);
+    await expect(
+      imageUpdates.previewReconciliationRules(
+        workspaceId,
+        {
+          expectedRevision: current.revision,
+          expectedRulesRevision: persisted.rulesRevision,
+          change: { kind: 'cluster', index: null, value: { name: 'other', watchers: [watchers[0]!] } },
+        },
+        signal,
+      ),
+    ).rejects.toThrow('only one cluster');
+
+    while (await worker.runOnce()) {
+      /* Drain report-only jobs. */
+    }
+    expect((await imageUpdates.reconciliation(workspaceId)).report?.stacks).toContainEqual(
+      expect.objectContaining({ stackId: wiki.id, status: 'predicted', targetCount: 1 }),
+    );
+    expect((await imageUpdates.stack(workspaceId, wiki.id)).binding).toBeNull();
+    expect((await imageUpdates.queue(workspaceId)).counts.suggestions).toBe(0);
   });
 });
