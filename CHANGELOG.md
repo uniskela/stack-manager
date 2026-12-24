@@ -10,6 +10,21 @@ check for null before processing HTTP codes and distinguish local rejection from
 Accepted results retain numeric HTTP statuses. No released deployment provider is affected because
 #54 is the first implementation; this note documents compatibility for integrations based on the plan.
 
+## [0.11.0](https://github.com/uniskela/stack-manager/compare/v0.10.1...v0.11.0) (2026-12-24)
+
+
+### Features
+
+* configure workspace deployment identity for WUD ([#109](https://github.com/uniskela/stack-manager/issues/109)) ([ca23ae1](https://github.com/uniskela/stack-manager/commit/ca23ae133812709868473b98ce8ee3f5395da1ed))
+* reconcile workspace WUD matches and explain update counts ([#104](https://github.com/uniskela/stack-manager/issues/104)) ([d857b4f](https://github.com/uniskela/stack-manager/commit/d857b4f172c003da5493a72e4e065daa89f6b914))
+* reconcile WUD deployments in report-only mode ([#108](https://github.com/uniskela/stack-manager/issues/108)) ([3574ad7](https://github.com/uniskela/stack-manager/commit/3574ad71420b080c5bf05268dcd9b1ee91902634))
+
+
+### Bug Fixes
+
+* check the session in every workspace page ([8940811](https://github.com/uniskela/stack-manager/commit/89408117bc68bef7868b5886ae8b6c1b54971726))
+* keep the sign-in redirect inside the app ([093c6e2](https://github.com/uniskela/stack-manager/commit/093c6e2ce75f25043074742d24de8af1d0f0e6cc))
+
 ## [0.10.1](https://github.com/uniskela/stack-manager/compare/v0.10.0...v0.10.1) (2026-12-02)
 
 
