@@ -11,7 +11,13 @@ export interface WudIdentitySource extends WudSourceScope {
   stackId: string;
   stackName: string;
   services: { name: string; repository: string }[] | null;
-  binding: { watcher: string; project: string; sourceId: string | null; sourceCurrent: boolean } | null;
+  binding: {
+    watcher: string;
+    project: string;
+    sourceId: string | null;
+    sourceCurrent: boolean;
+    provenance?: 'legacy' | 'confirmed' | 'pilot' | null;
+  } | null;
   suppressed: boolean;
 }
 
@@ -217,6 +223,7 @@ function targetClaims(
 ): {
   scope: WudSourceScope;
   kind: 'destination' | 'checkout';
+  checkout?: number;
 }[] {
   const destinations = rules.destinations
     .filter(
@@ -226,14 +233,14 @@ function targetClaims(
     .map((scope) => ({ scope, kind: 'destination' as const }));
   const [path] = target.paths;
   if (target.paths.size !== 1 || !path || target.badPath) return destinations;
-  const checkouts = rules.checkouts.flatMap((rule) => {
+  const checkouts = rules.checkouts.flatMap((rule, checkout) => {
     if (!target.watchers.has(rule.watcher) || !path.startsWith(rule.root + '/')) return [];
     const scope = {
       repositoryId: rule.repositoryId,
       branch: rule.branch,
       composePath: path.slice(rule.root.length + 1),
     };
-    return [{ scope, kind: 'checkout' as const }];
+    return [{ scope, kind: 'checkout' as const, checkout }];
   });
   return [...destinations, ...checkouts];
 }
@@ -304,7 +311,9 @@ function confirmedDecision(
   if (!saved) return { status: 'hold', reason: 'target_missing' };
   if (conflictsWithSavedScope(saved, source, rules))
     return { status: 'hold', reason: 'conflicting_evidence' };
-  return { status: 'confirmed' };
+  return binding.provenance === 'pilot'
+    ? { status: 'hold', reason: 'pilot_confirmation' }
+    : { status: 'confirmed' };
 }
 
 function decide(
@@ -350,6 +359,7 @@ export function evaluateWudIdentity(
   sourceStacks: WudIdentitySource[],
   rules: WudReconciliationRules,
   now: Date,
+  onComposePrediction?: (stackId: string, watcher: string, project: string, checkouts: number[]) => void,
 ): WudReconciliationReport {
   const { targets, unresolved, total } = targetsFromSnapshot(snapshot, rules);
   const index = indexServices(targets.values());
@@ -371,13 +381,29 @@ export function evaluateWudIdentity(
     evaluatedAt: now.toISOString(),
     observations: total,
     unresolvedObservations: unresolved,
-    stacks: allEdges.map(({ source, edges }) => ({
-      stackId: source.stackId,
-      stackName: source.stackName,
-      ...decide(source, edges, { sourceId, targets, rules, claimed, viableClaims }),
-      targets: edges.slice(0, 12).map((edge) => edge.summary),
-      targetCount: edges.length,
-    })),
+    stacks: allEdges.map(({ source, edges }) => {
+      const decision = decide(source, edges, { sourceId, targets, rules, claimed, viableClaims });
+      const leading = edges[0];
+      if (
+        onComposePrediction &&
+        decision.status === 'predicted' &&
+        leading?.strong &&
+        leading.summary.kind === 'compose' &&
+        leading.summary.watcher
+      ) {
+        const checkouts = targetClaims(leading.target, rules).flatMap((claim) =>
+          claim.checkout !== undefined && isSameSource(claim.scope, source) ? [claim.checkout] : [],
+        );
+        onComposePrediction(source.stackId, leading.summary.watcher, leading.summary.project, checkouts);
+      }
+      return {
+        stackId: source.stackId,
+        stackName: source.stackName,
+        ...decision,
+        targets: edges.slice(0, 12).map((edge) => edge.summary),
+        targetCount: edges.length,
+      };
+    }),
   };
 }
 

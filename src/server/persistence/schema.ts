@@ -1,3 +1,4 @@
+import type { WudPilotPair } from '@/server/application/wud-pilot-ports';
 import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { WudObservation } from '@/shared/image-updates';
@@ -273,8 +274,10 @@ export const wudStackBindings = sqliteTable(
     project: text('project').notNull(),
     sourceId: text('source_id'),
     revision: text('revision'),
-    sourceScope: text('source_scope', { mode: 'json' }).$type<WudSourceScope>(),
-    provenance: text('provenance', { enum: ['legacy', 'confirmed'] }),
+    sourceScope: text('source_scope', { mode: 'json' }).$type<
+      WudSourceScope | { provisional: WudSourceScope }
+    >(),
+    provenance: text('provenance', { enum: ['legacy', 'confirmed', 'pilot'] }),
     confirmedAt: ts('confirmed_at'),
   },
   (t) => [
@@ -292,6 +295,31 @@ export const wudReconciliationState = sqliteTable('wud_reconciliation_state', {
   reportKey: text('report_key'),
   report: text('report', { mode: 'json' }).$type<WudReconciliationReport>(),
 });
+
+export const wudPilotBatches = sqliteTable(
+  'wud_pilot_batches',
+  {
+    id: text('id').notNull().unique(),
+    sequence: integer('sequence').primaryKey({ autoIncrement: true }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    actorUserId: text('actor_user_id').notNull(),
+    checkout: integer('checkout').notNull(),
+    inputFingerprint: text('input_fingerprint').notNull(),
+    evidenceReference: text('evidence_reference').notNull(),
+    sourceId: text('source_id').notNull(),
+    pairs: text('pairs', { mode: 'json' }).$type<WudPilotPair[]>().notNull(),
+    expiresAt: ts('expires_at').notNull(),
+    status: text('status', {
+      enum: ['pending', 'applied', 'stopped', 'expired', 'changed', 'rolled_back'],
+    }).notNull(),
+    appliedRevisions: text('applied_revisions', { mode: 'json' }).$type<string[]>(),
+    removed: integer('removed').notNull().default(0),
+    preserved: integer('preserved').notNull().default(0),
+  },
+  (t) => [index('wud_pilot_workspace_sequence_idx').on(t.workspaceId, t.sequence)],
+);
 
 export const wudSuppressedStacks = sqliteTable('wud_suppressed_stacks', {
   stackId: text('stack_id')

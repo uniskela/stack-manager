@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import type { EnqueueJobInput, JobRepository } from '@/server/application/ports';
+import type { EnqueueJobInput, JobLease, JobRepository } from '@/server/application/ports';
 import type { Clock } from '@/server/domain/clock';
 import {
   JOB_HEARTBEAT_INTERVAL_MS,
@@ -93,7 +93,9 @@ export class JobWorker {
     const reclaimed = await this.repo.reclaimExpired(this.clock.now(), retryDelayMs);
     if (reclaimed.requeued || reclaimed.dead) this.logger.warn('reclaimed expired job leases', reclaimed);
 
-    const job = await this.repo.claimNext(this.workerId, this.clock.now(), this.#leaseTtlMs, [
+    // A durable follow-up can reset the attempt count, so every claim also gets a fresh owner.
+    const owner = `${this.workerId}:${randomUUID()}`;
+    const job = await this.repo.claimNext(owner, this.clock.now(), this.#leaseTtlMs, [
       ...this.handlers.keys(),
     ]);
     if (!job) return false;
@@ -101,7 +103,7 @@ export class JobWorker {
     return true;
   }
 
-  async #execute(job: Job): Promise<void> {
+  async #execute(job: Job & JobLease): Promise<void> {
     const handler = this.handlers.get(job.type)!;
     const log = this.logger.child({ jobId: job.id, jobType: job.type, attempt: job.attempts + 1 });
     const controller = new AbortController();
@@ -110,7 +112,7 @@ export class JobWorker {
 
     const heartbeat = setInterval(() => {
       this.repo
-        .heartbeat(job.id, this.workerId, this.clock.now(), this.#leaseTtlMs)
+        .heartbeat(job, this.clock.now(), this.#leaseTtlMs)
         .then((ok) => {
           if (!ok && !leaseLost) {
             leaseLost = true;
@@ -126,11 +128,9 @@ export class JobWorker {
       const continuation = await handler(job, {
         signal: controller.signal,
         logger: log,
-        recordAcceptance: () => this.repo.recordAcceptance(job.id, this.workerId, this.clock.now()),
+        recordAcceptance: () => this.repo.recordAcceptance(job, this.clock.now()),
       });
-      if (
-        !(await this.repo.markSucceeded(job.id, this.workerId, this.clock.now(), continuation ?? undefined))
-      ) {
+      if (!(await this.repo.markSucceeded(job, this.clock.now(), continuation ?? undefined))) {
         log.warn('job finished after its lease was lost; result not recorded');
       } else {
         log.info('job succeeded');
@@ -140,15 +140,15 @@ export class JobWorker {
       const now = this.clock.now();
       const attempts = job.attempts + 1;
       if (error instanceof PermanentJobError) {
-        await this.repo.markFailed(job.id, this.workerId, now, message, 'failed');
-        log.warn('job failed permanently', { error: message });
+        if (await this.repo.markFailed(job, now, message, 'failed'))
+          log.warn('job failed permanently', { error: message });
       } else if (attempts >= job.maxAttempts) {
-        await this.repo.markFailed(job.id, this.workerId, now, message, 'dead');
-        log.error('job exhausted retries; moved to dead', { error: message });
+        if (await this.repo.markFailed(job, now, message, 'dead'))
+          log.error('job exhausted retries; moved to dead', { error: message });
       } else {
         const runAfter = new Date(now.getTime() + retryDelayMs(attempts));
-        await this.repo.markRetry(job.id, this.workerId, now, message, runAfter);
-        log.warn('job failed; will retry', { error: message, runAfter });
+        if (await this.repo.markRetry(job, now, message, runAfter))
+          log.warn('job failed; will retry', { error: message, runAfter });
       }
     } finally {
       clearInterval(heartbeat);

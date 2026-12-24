@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, lte, ne, notInArray, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, ne, notInArray, or } from 'drizzle-orm';
 import type {
   DeploymentRepository,
   AuditRepository,
@@ -6,6 +6,7 @@ import type {
   EnqueueJobInput,
   GitRepositoryConnectionRepository,
   GitWebhookDeliveryRepository,
+  JobLease,
   JobRepository,
   Repositories,
   SessionRepository,
@@ -457,30 +458,36 @@ class SqliteJobRepository implements JobRepository {
         .where(and(eq(jobs.id, candidate.id), eq(jobs.status, 'pending')))
         .returning()
         .get();
-      if (claimed) return toJob(claimed);
+      if (claimed) return { ...toJob(claimed), leaseOwner: owner };
     }
     return null;
   }
 
-  async heartbeat(id: string, owner: string, now: Date, leaseTtlMs: number) {
+  async heartbeat(lease: JobLease, now: Date, leaseTtlMs: number) {
     return (
       this.db
         .update(jobs)
         .set({ heartbeatAt: now, leaseExpiresAt: new Date(now.getTime() + leaseTtlMs), updatedAt: now })
-        .where(and(eq(jobs.id, id), eq(jobs.status, 'running'), eq(jobs.leaseOwner, owner)))
+        .where(this.fenced(lease, now))
         .run().changes === 1
     );
   }
 
-  private fenced(id: string, owner: string) {
-    return and(eq(jobs.id, id), eq(jobs.status, 'running'), eq(jobs.leaseOwner, owner));
+  private fenced(lease: JobLease, now: Date) {
+    return and(
+      eq(jobs.id, lease.id),
+      eq(jobs.status, 'running'),
+      eq(jobs.leaseOwner, lease.leaseOwner),
+      eq(jobs.attempts, lease.attempts),
+      gt(jobs.leaseExpiresAt, now),
+    );
   }
 
   private static readonly clearLease = { leaseOwner: null, leaseExpiresAt: null, heartbeatAt: null } as const;
 
-  async markSucceeded(id: string, owner: string, now: Date, continuation?: EnqueueJobInput) {
+  async markSucceeded(lease: JobLease, now: Date, continuation?: EnqueueJobInput) {
     return this.db.transaction((tx) => {
-      const row = tx.select().from(jobs).where(this.fenced(id, owner)).get();
+      const row = tx.select().from(jobs).where(this.fenced(lease, now)).get();
       if (!row) return false;
       // A request made after claim needs another fetch; keep the same durable, unique job.
       const completed =
@@ -496,7 +503,7 @@ class SqliteJobRepository implements JobRepository {
             finishedAt: row.followUpRequested ? null : now,
             lastError: null,
           })
-          .where(this.fenced(id, owner))
+          .where(this.fenced(lease, now))
           .run().changes === 1;
       if (completed && !row.followUpRequested && continuation)
         new SqliteJobRepository(tx).enqueueSync(continuation);
@@ -504,50 +511,46 @@ class SqliteJobRepository implements JobRepository {
     });
   }
 
-  async markRetry(id: string, owner: string, now: Date, error: string, runAfter: Date) {
-    const row = this.db.select({ attempts: jobs.attempts }).from(jobs).where(this.fenced(id, owner)).get();
-    if (!row) return false;
+  async markRetry(lease: JobLease, now: Date, error: string, runAfter: Date) {
     return (
       this.db
         .update(jobs)
         .set({
           status: 'pending',
           ...SqliteJobRepository.clearLease,
-          attempts: row.attempts + 1,
+          attempts: lease.attempts + 1,
           lastError: error,
           runAfter,
           updatedAt: now,
         })
-        .where(this.fenced(id, owner))
+        .where(this.fenced(lease, now))
         .run().changes === 1
     );
   }
 
-  async markFailed(id: string, owner: string, now: Date, error: string, status: 'failed' | 'dead') {
-    const row = this.db.select({ attempts: jobs.attempts }).from(jobs).where(this.fenced(id, owner)).get();
-    if (!row) return false;
+  async markFailed(lease: JobLease, now: Date, error: string, status: 'failed' | 'dead') {
     return (
       this.db
         .update(jobs)
         .set({
           status,
           ...SqliteJobRepository.clearLease,
-          attempts: row.attempts + 1,
+          attempts: lease.attempts + 1,
           lastError: error,
           updatedAt: now,
           finishedAt: now,
         })
-        .where(this.fenced(id, owner))
+        .where(this.fenced(lease, now))
         .run().changes === 1
     );
   }
 
-  async recordAcceptance(id: string, owner: string, now: Date) {
+  async recordAcceptance(lease: JobLease, now: Date) {
     return (
       this.db
         .update(jobs)
         .set({ acceptanceRecordedAt: now, updatedAt: now })
-        .where(this.fenced(id, owner))
+        .where(this.fenced(lease, now))
         .run().changes === 1
     );
   }
@@ -556,7 +559,7 @@ class SqliteJobRepository implements JobRepository {
     const stale = this.db
       .select()
       .from(jobs)
-      .where(and(eq(jobs.status, 'running'), lt(jobs.leaseExpiresAt, now)))
+      .where(and(eq(jobs.status, 'running'), lte(jobs.leaseExpiresAt, now)))
       .all();
     let requeued = 0;
     let dead = 0;
@@ -579,8 +582,9 @@ class SqliteJobRepository implements JobRepository {
           and(
             eq(jobs.id, job.id),
             eq(jobs.status, 'running'),
-            lt(jobs.leaseExpiresAt, now),
-            job.leaseOwner === null ? undefined : eq(jobs.leaseOwner, job.leaseOwner),
+            lte(jobs.leaseExpiresAt, now),
+            eq(jobs.attempts, job.attempts),
+            job.leaseOwner === null ? isNull(jobs.leaseOwner) : eq(jobs.leaseOwner, job.leaseOwner),
           ),
         )
         .run().changes;

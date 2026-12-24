@@ -198,62 +198,83 @@ export function WudBindingForm({
   stackId,
   binding,
   connectionRevision,
+  pilotRevision,
+  onResult,
 }: Readonly<{
   workspaceId: string;
   stackId: string;
   binding: WudBinding | null;
   connectionRevision: string | null;
+  pilotRevision?: string;
+  /** The form remounts when the match changes, so its parent keeps the outcome. */
+  onResult: (result: { message: string; linked: boolean } | null) => void;
 }>) {
   const [watcher, setWatcher] = useState(binding?.watcher ?? '');
   const [project, setProject] = useState(binding?.project ?? '');
-  const [message, setMessage] = useState<string | null>(null);
   const { busy, error, run } = useImageUpdateAction();
   const endpoint = `/api/workspaces/${workspaceId}/stacks/${stackId}/image-updates`;
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    setMessage(null);
+    onResult(null);
     void run(async () => {
       await api(endpoint, {
         method: 'PUT',
-        body: { watcher, project, expectedRevision: connectionRevision },
+        body: {
+          watcher,
+          project,
+          expectedRevision: connectionRevision,
+          expectedPilotRevision: pilotRevision,
+        },
       });
-      setMessage('Stack mapping saved.');
+      onResult({
+        message: pilotRevision
+          ? 'Pilot match confirmed. WUD can now suggest updates.'
+          : 'Stack mapping saved.',
+        linked: true,
+      });
     });
   }
 
   return (
     <form className="form" method="post" action={endpoint} onSubmit={submit} aria-labelledby="wud-mapping">
-      <Field
-        label="Docker host in WUD"
-        name="watcher"
-        value={watcher}
-        onChange={setWatcher}
-        required
-        hint="Enter the watcher name WUD uses for this Docker host."
-      />
-      <Field
-        label="Deployed Compose project"
-        name="project"
-        value={project}
-        onChange={setProject}
-        required
-        hint="Enter the Compose project name WUD shows for the running services."
-      />
+      {!pilotRevision && (
+        <>
+          <Field
+            label="Docker host in WUD"
+            name="watcher"
+            value={watcher}
+            onChange={setWatcher}
+            required
+            hint="Enter the watcher name WUD uses for this Docker host."
+          />
+          <Field
+            label="Deployed Compose project"
+            name="project"
+            value={project}
+            onChange={setProject}
+            required
+            hint="Enter the Compose project name WUD shows for the running services."
+          />
+        </>
+      )}
       <div className="actions">
         <Button type="submit" variant="primary" loading={busy}>
-          Save WUD match
+          {pilotRevision ? 'Confirm pilot match' : 'Save WUD match'}
         </Button>
         {binding ? (
           <Button
             disabled={busy}
             onClick={() => {
-              setMessage(null);
+              onResult(null);
               void run(async () => {
-                await api(endpoint, { method: 'DELETE', body: { expectedRevision: connectionRevision } });
+                await api(endpoint, {
+                  method: 'DELETE',
+                  body: { expectedRevision: connectionRevision, expectedPilotRevision: pilotRevision },
+                });
                 setWatcher('');
                 setProject('');
-                setMessage('Stack mapping removed.');
+                onResult({ message: 'Stack mapping removed.', linked: false });
               });
             }}
           >
@@ -261,11 +282,6 @@ export function WudBindingForm({
           </Button>
         ) : null}
       </div>
-      {message ? (
-        <p>
-          <output>{message}</output>
-        </p>
-      ) : null}
       <FormError message={error} />
     </form>
   );

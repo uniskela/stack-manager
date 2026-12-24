@@ -8,6 +8,7 @@ import { WudRefresh } from '@/ui/image-updates/forms';
 import { ImageUpdateTable } from '@/ui/image-updates/image-table';
 import { WudMappingDiscovery } from '@/ui/image-updates/mapping-discovery';
 import { WudObservationReport } from '@/ui/image-updates/observation-report';
+import { WudPilotPanel } from '@/ui/image-updates/wud-pilot';
 import { WudReconciliationReport } from '@/ui/image-updates/reconciliation-report';
 import { ImageUpdatePlanner } from '@/ui/image-updates/planner';
 import { ImageUpdatePullRequests } from '@/ui/image-updates/pull-requests';
@@ -25,16 +26,21 @@ export default async function WorkspaceImageUpdatesPage({
   params: Promise<{ workspaceId: string }>;
 }>) {
   const { workspaceId, container } = await requireWorkspace(params);
-  const { imageUpdates, config } = container;
+  const { imageUpdates, config, wudPilot } = container;
   const [
     { connection, refreshing },
     { inventory, allStacks, needsSetup, counts, observationReport },
     reconciliation,
+    pilot,
   ] = await Promise.all([
     imageUpdates.settings(workspaceId),
     imageUpdates.queue(workspaceId),
     imageUpdates.reconciliation(workspaceId),
+    wudPilot.status(workspaceId),
   ]);
+  const recoverablePilot =
+    !connection &&
+    (pilot?.status === 'pending' || pilot?.choices.some(({ confirmRevision }) => confirmRevision));
   const base = `/w/${workspaceId}`;
   const selected = (await searchParams).view;
   const view = selected === 'all' || selected === 'setup' ? selected : 'available';
@@ -75,14 +81,28 @@ export default async function WorkspaceImageUpdatesPage({
       )}
       {connection ? (
         <Section id="wud-matches" title="WUD matches">
-          <WudReconciliationReport
-            workspaceId={workspaceId}
-            initial={reconciliation}
-            workerEnabled={config.workerEnabled}
-          />
-          <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
+          <div className="stack">
+            <WudReconciliationReport
+              workspaceId={workspaceId}
+              initial={reconciliation}
+              initialPilot={pilot}
+              workerEnabled={config.workerEnabled}
+            />
+            <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
+          </div>
         </Section>
       ) : null}
+      {recoverablePilot && (
+        <Section id="wud-pilot" title="WUD mapping recovery">
+          <WudPilotPanel
+            workspaceId={workspaceId}
+            endpoint={`/api/workspaces/${workspaceId}/image-updates/reconciliation`}
+            initialBatch={pilot}
+            connected={false}
+            workerEnabled={config.workerEnabled}
+          />
+        </Section>
+      )}
       {observationReport ? (
         <WudObservationReport
           workspaceId={workspaceId}

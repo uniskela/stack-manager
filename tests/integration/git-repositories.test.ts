@@ -325,7 +325,7 @@ describe('repository connection lifecycle', () => {
     });
     expect(res.status).toBe(409);
     expect(res.json.error.code).toBe('sync_in_progress');
-    await h.container.repos.jobs.markSucceeded(claimed!.id, 'busy-worker', h.clock.now());
+    await h.container.repos.jobs.markSucceeded(claimed!, h.clock.now());
     expect(
       (
         await call(repoRoute.DELETE, {

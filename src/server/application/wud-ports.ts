@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { WudBinding } from '@/shared/image-updates';
 import type { StoredWudSnapshot, WudSnapshot } from '@/shared/wud-snapshot';
 import type { CredentialRecord } from '@/server/domain/credential';
@@ -9,6 +10,7 @@ import type {
   WudSourceScope,
 } from '@/shared/wud-reconciliation';
 import type { EnqueueJobInput } from './ports';
+import type { WudPilotRepository } from './wud-pilot-ports';
 
 export interface WudConnection {
   workspaceId: string;
@@ -31,7 +33,7 @@ export type WudStackBinding = WudBinding & {
   sourceId: string | null;
   revision: string | null;
   sourceCurrent: boolean;
-  provenance: 'legacy' | 'confirmed' | null;
+  provenance: 'legacy' | 'confirmed' | 'pilot' | null;
   confirmedAt: Date | null;
 };
 
@@ -76,7 +78,11 @@ export type WudMappingSource = Pick<Stack, 'id' | 'repositoryId' | 'composePath'
   commitSha: string;
 };
 
-export interface WudRepository {
+export function wudPilotInputFingerprint(input: WudReconciliationInput): string {
+  return createHash('sha256').update(wudReconciliationKey(input)).digest('hex');
+}
+
+export interface WudRepository extends WudPilotRepository {
   connection(workspaceId: string): Promise<WudConnection | null>;
   dueConnections(before: Date): Promise<Array<Pick<WudConnection, 'workspaceId' | 'revision'>>>;
   saveConnection(
@@ -104,6 +110,7 @@ export interface WudRepository {
     expectedConnectionRevision: string | null,
     confirmedAt: Date,
     reconcile?: EnqueueJobInput,
+    pilot?: { revision: string; promotion?: { inputFingerprint: string; now: () => Date } },
   ): Promise<boolean>;
   saveDiscoveredBinding(
     workspaceId: string,

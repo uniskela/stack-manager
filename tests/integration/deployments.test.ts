@@ -112,9 +112,9 @@ async function execute(signal = new AbortController().signal) {
   await service.execute(j!, {
     signal,
     logger: h.container.logger,
-    recordAcceptance: () => h.container.repos.jobs.recordAcceptance(j!.id, 'test-worker', h.clock.now()),
+    recordAcceptance: () => h.container.repos.jobs.recordAcceptance(j!, h.clock.now()),
   });
-  await h.container.repos.jobs.markSucceeded(j!.id, 'test-worker', h.clock.now());
+  await h.container.repos.jobs.markSucceeded(j!, h.clock.now());
   return j!;
 }
 describe('per-stack deployment bindings', () => {
@@ -416,7 +416,7 @@ describe('per-stack deployment bindings', () => {
       { status: 'accepted', httpStatus: 204, reason: null },
       h.clock.now(),
     );
-    await h.container.repos.jobs.recordAcceptance(j!.id, 'crashed', h.clock.now());
+    await h.container.repos.jobs.recordAcceptance(j!, h.clock.now());
     h.clock.advance(1001);
     await h.container.repos.jobs.reclaimExpired(h.clock.now(), () => 0);
     expect((await service.history(workspaceId, stackId)).attempts[0]!.status).toBe('accepted');

@@ -284,7 +284,7 @@ describe('signed Git ingress via actual routes, SQLite and queue', () => {
     await deliver();
     await deliver();
     expect(rows('jobs')).toMatchObject([{ follow_up_requested: 1 }]);
-    await h.container.repos.jobs.markSucceeded(running!.id, 'worker', h.clock.now());
+    await h.container.repos.jobs.markSucceeded(running!, h.clock.now());
     expect((await h.container.jobs.get(running!.id))!.status).toBe('pending');
   });
   it('recovers a running fetch and its follow-up after restart', async () => {
@@ -588,7 +588,7 @@ describe('signed-body replay protection', () => {
       expect((await deliver({ provider, body })).json.result).toBe('duplicate');
       expect(rows('jobs')).toMatchObject([{ follow_up_requested: 0 }]);
       expect(rows('git_webhook_deliveries')).toHaveLength(1);
-      await h.container.repos.jobs.markSucceeded(running!.id, 'worker', h.clock.now());
+      await h.container.repos.jobs.markSucceeded(running!, h.clock.now());
       await h.container.close();
       h = await createHarness({ dataDir: h.dataDir, config: h.config });
       expect((await deliver({ provider, body })).json.result).toBe('duplicate');

@@ -14,6 +14,7 @@ const reasonText: Record<WudMatchReason, string> = {
   source_unavailable: 'Sync Git and check that the committed Compose file can be read.',
   no_match: 'Check WUD for a deployment with a matching service and image repository.',
   suppressed: 'You previously removed this match.',
+  pilot_confirmation: 'Confirm this pilot match before using it for image updates.',
 };
 
 export const wudDecisionStatus = {

@@ -570,7 +570,7 @@ describe('durable selective deployment worker', () => {
     ]);
     expect(sql('SELECT * FROM deployment_routing_decisions WHERE stack_id = ?', 'wiki')).toHaveLength(1);
     expect(sql('SELECT * FROM deployment_attempts')).toHaveLength(1);
-    await h.container.repos.jobs.markSucceeded(j.id, 'route-worker', h.clock.now());
+    await h.container.repos.jobs.markSucceeded(j, h.clock.now());
     await drain();
     expect(trigger).toHaveBeenCalledTimes(1);
   });
@@ -580,7 +580,7 @@ describe('durable selective deployment worker', () => {
     const j = (await h.container.repos.jobs.claimNext('manual-worker', h.clock.now(), 60000, [
       'deployment_trigger',
     ]))!;
-    await h.container.repos.jobs.markFailed(j.id, 'manual-worker', h.clock.now(), 'interrupted', 'dead');
+    await h.container.repos.jobs.markFailed(j, h.clock.now(), 'interrupted', 'dead');
     // Routing must recover the stale attempt without requiring a browser to visit history.
     await deliver(change({ 'apps/wiki/config/a': 'a' }));
     await drain();
@@ -634,13 +634,11 @@ describe('durable selective deployment worker', () => {
     sql(
       "CREATE TRIGGER continuation_abort BEFORE INSERT ON jobs WHEN NEW.type = 'deployment_route' BEGIN SELECT RAISE(ABORT, 'crash'); END",
     );
-    await expect(
-      h.container.repos.jobs.markSucceeded(j.id, 'fetch-worker', h.clock.now(), next),
-    ).rejects.toThrow();
+    await expect(h.container.repos.jobs.markSucceeded(j, h.clock.now(), next)).rejects.toThrow();
     expect((await h.container.repos.jobs.findById(j.id))!.status).toBe('running');
     expect(await h.container.repos.routing.pending(repositoryId)).toEqual([]);
     sql('DROP TRIGGER continuation_abort');
-    await h.container.repos.jobs.markSucceeded(j.id, 'fetch-worker', h.clock.now(), next);
+    await h.container.repos.jobs.markSucceeded(j, h.clock.now(), next);
     await drain();
     expect(trigger).toHaveBeenCalledTimes(1);
   });

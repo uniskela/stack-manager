@@ -22,6 +22,7 @@ import {
   WUD_RECONCILE_JOB,
   WUD_REFRESH_JOB,
 } from '@/server/application/image-update-service';
+import { WUD_PILOT_JOB, WudPilotService } from '@/server/application/wud-pilot-service';
 import { ImageUpdateStagingService } from '@/server/application/image-update-staging-service';
 import { WudImageUpdatePublication } from '@/server/application/wud-image-update-publication';
 import { WudImageUpdateReview } from '@/server/application/wud-image-update-review';
@@ -79,6 +80,7 @@ export interface Container {
   worker: JobWorker;
   autoFetch: RepositoryAutoFetch;
   imageUpdates: ImageUpdateService;
+  wudPilot: WudPilotService;
   imageUpdateStaging: ImageUpdateStagingService;
   wudImageUpdateReview: WudImageUpdateReview;
   ping(): boolean;
@@ -220,6 +222,15 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
       newId,
       config.workerEnabled,
     );
+    const wudPilot = new WudPilotService(
+      repos.wud,
+      repos.workspaces,
+      imageUpdates,
+      jobs,
+      clock,
+      newId,
+      config.workerEnabled,
+    );
     const giteaPulls = new GiteaImageUpdatePulls({
       allowPrivateNetworks: config.allowPrivateNetworks,
       resolver: overrides.resolver,
@@ -276,6 +287,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
 
     const syncLogger = logger.child({ component: 'stacks' });
     const handlers = new Map<string, JobHandler>([
+      [WUD_PILOT_JOB, (job, ctx) => wudPilot.execute(job, ctx.signal)],
       [WUD_RECONCILE_JOB, (job, ctx) => imageUpdates.reconcile(job, ctx.signal)],
       [
         WUD_REFRESH_JOB,
@@ -365,6 +377,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
       worker,
       autoFetch,
       imageUpdates,
+      wudPilot,
       imageUpdateStaging,
       wudImageUpdateReview,
       ping: () => pingSqlite(handle.db),
