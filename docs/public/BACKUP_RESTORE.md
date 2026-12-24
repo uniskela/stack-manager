@@ -1,122 +1,296 @@
-# Backup and restore
+# Backup, restore and upgrades
 
 A complete backup has two parts that you store **separately**:
 
-1. **The data volume** (`/data` in the container): the SQLite database plus local Git clones.
-2. **The configuration secrets**: `STACK_MANAGER_ENCRYPTION_KEY` (and its `STACK_MANAGER_ENCRYPTION_KEY_VERSION`)
-   and `STACK_MANAGER_SESSION_SECRET`, kept in your host's secret management, never inside the data backup.
+1. **The data directory** (`/data` in the container by default): the SQLite database plus local Git clones.
+2. **The configuration secrets**: `STACK_MANAGER_ENCRYPTION_KEY` (and `STACK_MANAGER_ENCRYPTION_KEY_VERSION` if set)
+   and `STACK_MANAGER_SESSION_SECRET`, kept in your password manager or host secret management — **never** inside the
+   data backup archive and **never** in Git.
 
-Without the matching encryption key, a restored database starts but cannot decrypt any stored Git token,
-Git webhook signing secret or deployment webhook URL. Without the session secret, everyone is signed out.
+Without the matching encryption key, a restored database starts but cannot decrypt stored Git tokens, Git webhook
+signing secrets, deployment webhook URLs/tokens or What's Up Docker (WUD) tokens. Without the session secret, all
+users are signed out (safe to regenerate if needed).
 
-## What is in the data volume
+## What is in `/data`
 
 ```text
 /data/
   stack-manager.sqlite       # users, session digests, workspaces, credential ciphertext, jobs, audit,
-                             # webhook delivery ledger, deployment bindings, attempts and routing decisions
-  stack-manager.sqlite-wal   # write-ahead log while the app runs (absent after a clean stop)
+                             # webhook delivery ledger, deployment bindings, attempts, routing and WUD state
+  stack-manager.sqlite-wal   # write-ahead log while running (absent after a clean stop)
   stack-manager.sqlite-shm
   repos/<connection-id>/     # local clones, including unpushed commits under refs/stack-manager/heads/*
   git-home/                  # isolated HOME for git (re-created automatically)
 ```
 
-Drafts live in the database. Commits made in the app but not yet pushed live only in `repos/`, so back up
-the whole volume, not just the database file.
+Uncommitted drafts live in `stack-manager.sqlite`. Commits made in the app but not yet pushed live only in `repos/`.
+Back up the entire `/data` volume or bind mount, not only the database file.
 
-## Take a consistent backup
+## 1. Discover your exact persistent storage
 
-The database runs in WAL mode. Copying `stack-manager.sqlite` while the app runs, without its WAL, can
-produce an inconsistent or out-of-date backup. Use one of these methods.
+Do not guess volume names or host paths before backing up or restoring. Portainer and Compose prefix named volumes
+with the stack/project name, and Swarm tasks only see storage on the node where the single replica runs.
 
-### Stop, then archive the volume (recommended)
+### Docker Compose and standalone Portainer containers
 
-A clean stop checkpoints the WAL into the main database file.
+Find the running container and inspect both its mounts and `STACK_MANAGER_DATA_DIR`:
 
 ```sh
-docker compose stop stack-manager
-docker run --rm -v <project>_stack-manager-data:/data:ro -v "$PWD":/backup alpine \
-  tar -C /data -czf /backup/stack-manager-data-$(date +%F).tgz .
-chmod 600 stack-manager-data-*.tgz
-docker compose start stack-manager
+docker ps --filter ancestor=ghcr.io/uniskela/stack-manager --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}'
+
+# Replace <container> with the container name or ID from above
+docker inspect -f '{{range .Mounts}}{{.Type}}  name={{.Name}}  source={{.Source}}  dest={{.Destination}}  rw={{.RW}}{{"\n"}}{{end}}' <container>
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <container> | grep '^STACK_MANAGER_DATA_DIR='
 ```
 
-Replace `<project>_stack-manager-data` with the volume name shown by `docker volume ls`. Snapshots of the
-underlying volume or filesystem taken while the app is stopped are equally good.
+- If `Type` is `volume`, note the exact `name=` value (for example `stack-manager_stack-manager-data`).
+- If `Type` is `bind`, note the exact `source=` host path (for example `/srv/stack-manager/data`).
 
-### Online backup of the database (bind mounts)
+### Docker Swarm services
 
-If the data directory is a host bind mount and the `sqlite3` CLI is installed on the host, its backup command
-is consistent while the app runs:
+SQLite requires a **single replica pinned to one node**. Find that node and inspect the service's mount spec:
+
+```sh
+# Find which node is running the active replica
+docker service ps --filter desired-state=running <service>
+
+# Inspect the configured mount (named volume or bind mount) and data directory
+docker service inspect --format '{{json .Spec.TaskTemplate.ContainerSpec.Mounts}}' <service>
+docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' <service> | grep '^STACK_MANAGER_DATA_DIR='
+```
+
+Run the backup and restore commands on the **pinned node** where that volume or bind mount lives.
+
+## 2. Preserve encryption keys and configuration secrets
+
+Before upgrading or migrating hosts, confirm you have a separate, verified copy of:
+
+- `STACK_MANAGER_ENCRYPTION_KEY` (required — 32 random bytes, base64)
+- `STACK_MANAGER_ENCRYPTION_KEY_VERSION` (if customised from default `1`)
+- `STACK_MANAGER_SESSION_SECRET` (required — ≥ 32 random characters)
+- Non-secret runtime configuration you rely on (`STACK_MANAGER_PUBLIC_URL`, `STACK_MANAGER_TRUSTED_PROXY_HOPS`,
+  `STACK_MANAGER_ALLOW_PRIVATE_NETWORKS`, `STACK_MANAGER_BIND`, `STACK_MANAGER_PORT`)
+
+Where to check (keep output out of shell history and shared logs):
+
+- **Docker Compose:** your host `.env` file (ensure `chmod 600 .env` and verify it is excluded from Git).
+- **Portainer:** Stack **Environment variables** (or stack `.env` editor); record the secrets in your password manager
+  rather than exporting them into the data archive.
+- **Docker Swarm:** your host secret store / external Docker secrets or stack deployment `.env` file.
+
+Never place `STACK_MANAGER_ENCRYPTION_KEY` inside the `/data` backup archive: keeping ciphertext and key separate
+prevents a leaked archive from exposing decrypted credentials.
+
+## 3. Take a consistent backup
+
+SQLite runs in WAL mode. Copying `stack-manager.sqlite` while the app is running, without its `-wal` file or a
+coordinated SQLite backup, can produce an inconsistent or corrupted copy.
+
+### Stopped backup (recommended before every upgrade)
+
+A clean stop checkpoints the WAL into `stack-manager.sqlite` and freezes `repos/` in sync with the database.
+
+1. **Stop Stack Manager cleanly** according to your deployment tool:
+   - **Docker Compose:**
+     ```sh
+     docker compose stop stack-manager
+     ```
+   - **Portainer:** Open the stack or container in Portainer and click **Stop** (or run `docker stop <container>` on
+     the host). Do not click **Update the stack / Pull and redeploy** before stopping and backing up, because
+     redeploying starts the new image and runs migrations immediately.
+   - **Docker Swarm:** Scale the service to zero and wait until no running task remains:
+     ```sh
+     docker service scale <service>=0
+     docker service ps --filter desired-state=running <service>   # wait until empty
+     ```
+
+2. **Archive the exact volume or bind mount** discovered in step 1:
+
+   **Named Docker volume** (replace `<volume-name>` with the exact `name=` from `docker inspect`):
+
+   ```sh
+   BACKUP_FILE="$PWD/stack-manager-data-$(date +%F-%H%M).tgz"
+   docker run --rm -v <volume-name>:/data:ro -v "$PWD":/backup alpine \
+     tar -C /data -czf "/backup/$(basename "$BACKUP_FILE")" .
+   chmod 600 "$BACKUP_FILE"
+   sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+   ```
+
+   **Host bind mount** (replace `/srv/stack-manager/data` with the exact `source=` path):
+
+   ```sh
+   BACKUP_FILE="$PWD/stack-manager-data-$(date +%F-%H%M).tgz"
+   tar -C /srv/stack-manager/data -czf "$BACKUP_FILE" .
+   chmod 600 "$BACKUP_FILE"
+   sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+   ```
+
+3. **Verify the backup** (see [Verify your backup](#4-verify-your-backup)) before starting the container or upgrading.
+
+4. **Start Stack Manager again** (if not immediately upgrading):
+   - **Docker Compose:** `docker compose start stack-manager`
+   - **Portainer:** Click **Start** on the container/stack.
+   - **Docker Swarm:** `docker service scale <service>=1`
+
+### Online backup of a bind mount (routine scheduled backups)
+
+For routine backups between upgrades on a host bind mount where `sqlite3` is installed, SQLite's `.backup` command
+creates a consistent database snapshot without stopping the app:
 
 ```sh
 sqlite3 /srv/stack-manager/data/stack-manager.sqlite ".backup '/backups/stack-manager.sqlite'"
 sqlite3 /backups/stack-manager.sqlite "PRAGMA integrity_check;"   # expect: ok
 tar -C /srv/stack-manager/data -czf /backups/stack-manager-repos.tgz repos
+chmod 600 /backups/stack-manager.sqlite /backups/stack-manager-repos.tgz
 ```
 
-The `repos/` archive taken this way can be slightly newer or older than the database. Prefer the stopped
-method before an upgrade.
+Because `repos/` is archived separately while the app runs, it may be slightly ahead of or behind the database.
+**Always prefer a stopped backup before an upgrade.**
 
-Backups contain credential ciphertext and session digests. Keep them owner-readable only (`chmod 600`) and
-treat them as sensitive even though they are encrypted.
+Backups contain credential ciphertext and session digests. Keep archives `chmod 600` and treat them as sensitive.
 
-## Restore
+## 4. Verify your backup
 
-1. Stop Stack Manager: `docker compose stop stack-manager`.
-2. Restore into an **empty** volume (or move the old one aside):
+Verify every pre-upgrade backup before pulling a newer image:
+
+```sh
+# 1. Verify archive checksum and contents
+sha256sum -c "$BACKUP_FILE.sha256"
+tar -tzf "$BACKUP_FILE" | head -n 30
+# Confirm ./stack-manager.sqlite and ./repos/ are listed.
+# After a clean stop, stack-manager.sqlite-wal should normally be absent or empty.
+
+# 2. Extract the database to a private temporary directory and run PRAGMA integrity_check
+TMP_VERIFY="$(mktemp -d)"
+chmod 700 "$TMP_VERIFY"
+tar -C "$TMP_VERIFY" -xzf "$BACKUP_FILE" ./stack-manager.sqlite
+
+# If sqlite3 is installed on the host:
+sqlite3 "$TMP_VERIFY/stack-manager.sqlite" "PRAGMA integrity_check;"   # expect: ok
+
+# Or using Node 24's built-in node:sqlite inside a disposable container (no host sqlite3 needed):
+# docker run --rm -v "$TMP_VERIFY":/check:ro node:24-bookworm-slim \
+#   node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync("/check/stack-manager.sqlite",{readOnly:true});console.log(db.prepare("PRAGMA integrity_check").get());'
+
+rm -rf "$TMP_VERIFY"
+```
+
+Do not proceed with an upgrade if `PRAGMA integrity_check` returns anything other than `ok`.
+
+## 5. Safe upgrade workflow
+
+Always pin an explicit immutable release tag (for example `0.11.0`, not floating `latest`) so upgrades and database
+migrations happen only after you have taken and verified a backup.
+
+1. Read the [release notes](https://github.com/uniskela/stack-manager/releases) for every release between your current
+   version and the target version.
+2. Confirm your secrets are preserved separately and complete a **stopped, verified backup** (steps 1–4 above).
+3. Deploy the target pinned image:
+   - **Docker Compose:**
+     Update `STACK_MANAGER_VERSION` in `.env` (for example `STACK_MANAGER_VERSION=0.11.0`), then:
+     ```sh
+     docker compose pull stack-manager
+     docker compose up -d stack-manager
+     docker compose ps
+     ```
+   - **Portainer:**
+     With the stack/container already stopped and backed up, edit the stack or container to set the pinned image tag
+     (for example `ghcr.io/uniskela/stack-manager:0.11.0`), keep all existing environment variables and volume/bind
+     mounts intact, and redeploy/start.
+   - **Docker Swarm:**
+     Ensure your stack file keeps `deploy.replicas: 1`, a node placement constraint for the volume's host, and
+     `deploy.update_config.order: stop-first` (never `start-first`, which starts a second container against the same
+     SQLite database). Update the pinned image tag in the stack YAML and redeploy (`docker stack deploy -c <stack.yml> <stack>`),
+     or update the stopped service and scale back to 1:
+     ```sh
+     docker service update --image ghcr.io/uniskela/stack-manager:0.11.0 <service>
+     docker service scale <service>=1
+     ```
+4. **Verify after upgrade:**
+   - Confirm container health reports `healthy` and `GET /api/health` returns `{"status":"ok"}`.
+   - Sign in, confirm workspaces and stacks load, and run **Fetch now** on a connected repository to verify stored Git
+     credentials decrypt cleanly.
+   - If WUD is configured, confirm WUD matches load cleanly.
+
+## 6. Restore
+
+1. **Stop Stack Manager cleanly** (Compose `stop`, Portainer **Stop**, or Swarm `scale <service>=0`).
+2. **Restore into a clean, empty volume or directory.**
+   Never extract a backup over an existing data directory: leftover `stack-manager.sqlite-wal` or `-shm` files from a
+   newer database can corrupt the restored database on start. Move the old volume or directory aside first.
+
+   **Named Docker volume:**
 
    ```sh
-   docker volume create <project>_stack-manager-data
-   docker run --rm -v <project>_stack-manager-data:/data -v "$PWD":/backup:ro alpine \
-     tar -C /data -xzpf /backup/stack-manager-data-YYYY-MM-DD.tgz --numeric-owner
+   # Create a fresh empty volume (or remove/rename the old volume after confirming it is no longer needed)
+   docker volume create <volume-name>
+   docker run --rm -v <volume-name>:/data -v "$PWD":/backup:ro alpine \
+     sh -c 'tar -C /data -xzpf "/backup/<backup-file.tgz>" --numeric-owner && chown -R 1000:1000 /data && chmod 700 /data && chmod 600 /data/stack-manager.sqlite'
    ```
 
-   Files must stay owned by uid/gid 1000 (`node`). `-p --numeric-owner` preserves that.
-3. Set the **same** `STACK_MANAGER_ENCRYPTION_KEY` and key version that were in use when the backup was taken.
-4. Run the **application version that created the backup** (set `STACK_MANAGER_VERSION`), then start it.
-   A newer version migrates the restored database forward on start; an older version must not be used on a
-   database that a newer version has already migrated (see [Rolling back an upgrade](#rolling-back-an-upgrade)).
-5. Sign in, open each repository and choose **Fetch now**; check that clone credentials still work.
+   **Host bind mount:**
+
+   ```sh
+   mv /srv/stack-manager/data "/srv/stack-manager/data.before-restore-$(date +%F-%H%M)"
+   mkdir -p /srv/stack-manager/data
+   tar -C /srv/stack-manager/data -xzpf "<backup-file.tgz>" --numeric-owner
+   chown -R 1000:1000 /srv/stack-manager/data
+   chmod 700 /srv/stack-manager/data
+   chmod 600 /srv/stack-manager/data/stack-manager.sqlite
+   ```
+
+   The container runs as `node` (uid/gid `1000`). `--numeric-owner` and `chown -R 1000:1000` ensure the app can open
+   the database and Git clones under `read_only: true`.
+3. Configure the **same** `STACK_MANAGER_ENCRYPTION_KEY` (and key version) that was active when the backup was taken.
+4. Pin the **application version that created the backup** (or a newer version if intentionally migrating forward).
+   Never run an older version against a database migrated by a newer release.
+5. Start Stack Manager, confirm `GET /api/health` returns `{"status":"ok"}`, sign in, and click **Fetch now** on each
+   repository to verify clone credentials decrypt and work.
+
+## 7. Migration and rollback safeguards
+
+Database migrations run automatically on startup and **only move forward** — there are no down migrations.
+
+- **Never point an older image at a migrated database**, even if it appears to start. Newer tables, columns and queued
+  jobs remain in SQLite without the code that understands them (for example, queued deployment requests from a newer
+  release can stay dormant and fire unexpectedly later).
+- **To roll back an upgrade:**
+  1. Stop Stack Manager (or scale Swarm service to `0`).
+  2. If rolling back from a **security release** (such as `v0.11.0`), restrict network access (VPN/LAN allowlist or
+     reverse-proxy authentication on every path) **before** starting the older image so you do not re-expose patched
+     vulnerabilities.
+  3. If automatic deployment was enabled, inspect your deployment receivers (Portainer, generic endpoints) for any
+     requests sent after the backup — restoring SQLite cannot undo requests already delivered.
+  4. Restore your **pre-upgrade** backup into an **empty** volume/directory (section 6), keep the matching encryption
+     key, pin the previous release tag, and start Stack Manager.
+
+### Restoring an older replay and routing ledger
+
+Since `v0.6.0`, Stack Manager records accepted Git webhook deliveries, routing decisions and deployment requests.
+Restoring an older backup restores that older ledger:
+
+- Forge redeliveries of pushes received after the backup are no longer recognised as duplicates and can be fetched and,
+  for opted-in stacks, routed again.
+- Deployment requests sent after the backup are not undone and will not appear in history.
+
+After restoring a backup older than your last deployments, keep automatic deployment **off** (or disable forge
+webhooks) until you have inspected the receivers. Re-enabling and saving automatic settings establishes a new baseline
+at the current fetched commit.
 
 ## Failure modes
 
 | Situation | Result |
 | --- | --- |
-| Encryption key missing, empty or a placeholder | The server refuses to start (`invalid configuration; refusing to start`). |
-| Database restored with a different key | The server starts, but each credential fails to decrypt: fetches fail, signed Git webhooks return 401 and deployment requests are rejected before anything is sent. Restore the correct key. |
-| Key restored, database empty or missing | A fresh first-run setup; old credentials are gone. |
+| Encryption key missing, empty or placeholder | The server refuses to start (`invalid configuration; refusing to start`). |
+| Database restored with a different encryption key | The server starts, but stored credentials fail to decrypt: fetches fail, signed Git webhooks return 401 and deployment/WUD requests fail before sending. Restore the matching key. |
+| Encryption key restored, database empty or missing | Fresh first-run setup; previous workspaces and credentials are gone. |
+| Stale `-wal`/`-shm` left in target directory during restore | SQLite may apply mismatched WAL frames or report corruption. Always restore into an empty volume or directory. |
+| Wrong ownership on bind mount (not uid/gid `1000`) | Startup fails with permission denied when opening `/data/stack-manager.sqlite`. Run `chown -R 1000:1000` on the data directory. |
+| Two containers/replicas share one SQLite volume (e.g. Swarm `start-first` or `replicas > 1`) | SQLite lock errors or database corruption. Always use `replicas: 1` and `order: stop-first`. |
 | `repos/` missing | Clones are re-created on the next fetch, but unpushed in-app commits are lost. |
 
-## Rolling back an upgrade
+## What never belongs in Git
 
-Database migrations only move forward and there are no down migrations. To roll back:
-
-1. Stop Stack Manager.
-2. If automatic deployment was enabled, inspect your deployment receivers (Portainer, generic endpoints) for
-   requests that were sent after the backup. A restore cannot undo a request that was already sent.
-3. Restore the **pre-upgrade** backup, keep the same encryption key, set `STACK_MANAGER_VERSION` back to the
-   previous release and start it.
-
-Do not run an older version against a database that a newer version has migrated, even if it appears to
-start: newer tables and queued jobs remain in the database without the code that manages them. For example,
-deployment requests queued by v0.6.0 stay dormant under v0.5.0 and can be sent if you later upgrade again.
-
-### Restoring an older replay and routing ledger
-
-v0.6.0 stores which Git webhook deliveries it has accepted, which pushes were routed to which stacks and
-which deployment requests were sent. Restoring an older backup restores that older ledger:
-
-- Forge redeliveries of pushes received after the backup are no longer recognised as duplicates and can be
-  fetched and, for opted-in stacks, routed again.
-- Deployment requests sent after the backup are not undone and no longer appear in history.
-
-After restoring a backup older than your last deployments, keep automatic deployment **off** (or keep forge
-webhooks disabled) until you have inspected the receivers. Then re-enable it deliberately; saving the
-automatic settings sets a new baseline at the current fetched commit.
-
-## What not to put in Git
-
-- The data volume or any part of it
-- Encryption keys and session secrets
+- The `/data` volume or any backup archive
+- `STACK_MANAGER_ENCRYPTION_KEY`, `STACK_MANAGER_SESSION_SECRET`, `.env` files or Portainer/Swarm secret exports
 - Decrypted credential material
