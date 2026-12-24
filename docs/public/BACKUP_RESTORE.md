@@ -26,7 +26,7 @@ users are signed out (safe to regenerate if needed).
 Uncommitted drafts live in `stack-manager.sqlite`. Commits made in the app but not yet pushed live only in `repos/`.
 Back up the entire `/data` volume or bind mount, not only the database file.
 
-## 1. Discover your exact persistent storage
+## Discover your exact persistent storage
 
 Do not guess volume names or host paths before backing up or restoring. Portainer and Compose prefix named volumes
 with the stack/project name, and Swarm tasks only see storage on the node where the single replica runs.
@@ -36,7 +36,7 @@ with the stack/project name, and Swarm tasks only see storage on the node where 
 Find the running container and inspect both its mounts and `STACK_MANAGER_DATA_DIR`:
 
 ```sh
-docker ps --filter ancestor=ghcr.io/uniskela/stack-manager --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}'
+docker ps --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E '^(CONTAINER|.*stack-manager)'
 
 # Replace <container> with the container name or ID from above
 docker inspect -f '{{range .Mounts}}{{.Type}}  name={{.Name}}  source={{.Source}}  dest={{.Destination}}  rw={{.RW}}{{"\n"}}{{end}}' <container>
@@ -61,7 +61,7 @@ docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{
 
 Run the backup and restore commands on the **pinned node** where that volume or bind mount lives.
 
-## 2. Preserve encryption keys and configuration secrets
+## Preserve encryption keys and configuration secrets
 
 Before upgrading or migrating hosts, confirm you have a separate, verified copy of:
 
@@ -81,7 +81,7 @@ Where to check (keep output out of shell history and shared logs):
 Never place `STACK_MANAGER_ENCRYPTION_KEY` inside the `/data` backup archive: keeping ciphertext and key separate
 prevents a leaked archive from exposing decrypted credentials.
 
-## 3. Take a consistent backup
+## Take a consistent backup
 
 SQLite runs in WAL mode. Copying `stack-manager.sqlite` while the app is running, without its `-wal` file or a
 coordinated SQLite backup, can produce an inconsistent or corrupted copy.
@@ -113,7 +113,7 @@ A clean stop checkpoints the WAL into `stack-manager.sqlite` and freezes `repos/
    docker run --rm -v <volume-name>:/data:ro -v "$PWD":/backup alpine \
      tar -C /data -czf "/backup/$(basename "$BACKUP_FILE")" .
    chmod 600 "$BACKUP_FILE"
-   sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+   (cd "$(dirname "$BACKUP_FILE")" && sha256sum "$(basename "$BACKUP_FILE")" > "$(basename "$BACKUP_FILE").sha256")
    ```
 
    **Host bind mount** (replace `/srv/stack-manager/data` with the exact `source=` path):
@@ -122,10 +122,10 @@ A clean stop checkpoints the WAL into `stack-manager.sqlite` and freezes `repos/
    BACKUP_FILE="$PWD/stack-manager-data-$(date +%F-%H%M).tgz"
    tar -C /srv/stack-manager/data -czf "$BACKUP_FILE" .
    chmod 600 "$BACKUP_FILE"
-   sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+   (cd "$(dirname "$BACKUP_FILE")" && sha256sum "$(basename "$BACKUP_FILE")" > "$(basename "$BACKUP_FILE").sha256")
    ```
 
-3. **Verify the backup** (see [Verify your backup](#4-verify-your-backup)) before starting the container or upgrading.
+3. **Verify the backup** (see [Verify your backup](#verify-your-backup)) before starting the container or upgrading.
 
 4. **Start Stack Manager again** (if not immediately upgrading):
    - **Docker Compose:** `docker compose start stack-manager`
@@ -149,13 +149,13 @@ Because `repos/` is archived separately while the app runs, it may be slightly a
 
 Backups contain credential ciphertext and session digests. Keep archives `chmod 600` and treat them as sensitive.
 
-## 4. Verify your backup
+## Verify your backup
 
 Verify every pre-upgrade backup before pulling a newer image:
 
 ```sh
-# 1. Verify archive checksum and contents
-sha256sum -c "$BACKUP_FILE.sha256"
+# 1. Verify archive checksum and contents (run from the directory containing both files)
+(cd "$(dirname "$BACKUP_FILE")" && sha256sum -c "$(basename "$BACKUP_FILE").sha256")
 tar -tzf "$BACKUP_FILE" | head -n 30
 # Confirm ./stack-manager.sqlite and ./repos/ are listed.
 # After a clean stop, stack-manager.sqlite-wal should normally be absent or empty.
@@ -177,7 +177,7 @@ rm -rf "$TMP_VERIFY"
 
 Do not proceed with an upgrade if `PRAGMA integrity_check` returns anything other than `ok`.
 
-## 5. Safe upgrade workflow
+## Safe upgrade workflow
 
 Always pin an explicit immutable release tag (for example `0.11.0`, not floating `latest`) so upgrades and database
 migrations happen only after you have taken and verified a backup.
@@ -212,7 +212,7 @@ migrations happen only after you have taken and verified a backup.
      credentials decrypt cleanly.
    - If WUD is configured, confirm WUD matches load cleanly.
 
-## 6. Restore
+## Restore
 
 1. **Stop Stack Manager cleanly** (Compose `stop`, Portainer **Stop**, or Swarm `scale <service>=0`).
 2. **Restore into a clean, empty volume or directory.**
@@ -247,7 +247,7 @@ migrations happen only after you have taken and verified a backup.
 5. Start Stack Manager, confirm `GET /api/health` returns `{"status":"ok"}`, sign in, and click **Fetch now** on each
    repository to verify clone credentials decrypt and work.
 
-## 7. Migration and rollback safeguards
+## Rolling back an upgrade
 
 Database migrations run automatically on startup and **only move forward** — there are no down migrations.
 
@@ -261,7 +261,7 @@ Database migrations run automatically on startup and **only move forward** — t
      vulnerabilities.
   3. If automatic deployment was enabled, inspect your deployment receivers (Portainer, generic endpoints) for any
      requests sent after the backup — restoring SQLite cannot undo requests already delivered.
-  4. Restore your **pre-upgrade** backup into an **empty** volume/directory (section 6), keep the matching encryption
+  4. Restore your **pre-upgrade** backup into an **empty** volume/directory (see [Restore](#restore)), keep the matching encryption
      key, pin the previous release tag, and start Stack Manager.
 
 ### Restoring an older replay and routing ledger

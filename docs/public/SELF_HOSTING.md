@@ -77,7 +77,7 @@ Ownership and permissions:
 - Application files under `/app` are root-owned and read-only; `docker-compose.yml` also sets
   `read_only: true`, drops all capabilities and enables `no-new-privileges`. Only `/data` and `/tmp` are writable.
 - Before backing up or upgrading, verify the exact volume name or bind-mount path with `docker inspect` (or
-  `docker service inspect` on Swarm) rather than guessing; see [Discover your exact persistent storage](BACKUP_RESTORE.md#1-discover-your-exact-persistent-storage).
+  `docker service inspect` on Swarm) rather than guessing; see [Discover your exact persistent storage](BACKUP_RESTORE.md#discover-your-exact-persistent-storage).
 
 Nothing in the data directory belongs in Git. Clones never contain credentials: tokens are passed to `git` as a
 per-process HTTP header and are not written to `.git/config`, remote URLs or logs.
