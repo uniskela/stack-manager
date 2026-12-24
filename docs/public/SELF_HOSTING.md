@@ -76,6 +76,8 @@ Ownership and permissions:
   `chown 1000:1000` it (or run the container with a matching `--user`).
 - Application files under `/app` are root-owned and read-only; `docker-compose.yml` also sets
   `read_only: true`, drops all capabilities and enables `no-new-privileges`. Only `/data` and `/tmp` are writable.
+- Before backing up or upgrading, verify the exact volume name or bind-mount path with `docker inspect` (or
+  `docker service inspect` on Swarm) rather than guessing; see [Discover your exact persistent storage](BACKUP_RESTORE.md#discover-your-exact-persistent-storage).
 
 Nothing in the data directory belongs in Git. Clones never contain credentials: tokens are passed to `git` as a
 per-process HTTP header and are not written to `.git/config`, remote URLs or logs.
@@ -104,13 +106,30 @@ once; afterwards `/setup` redirects to sign-in.
 
 ## Upgrades
 
-Stop the app and back up the data volume (see [BACKUP_RESTORE.md](BACKUP_RESTORE.md)), change
-`STACK_MANAGER_VERSION`, then `docker compose up -d`. Migrations run automatically and only move forward: to roll
-back, restore the pre-upgrade backup and run the previous version. See [Upgrading to v0.6.0](UPGRADING_0_6.md)
-for the v0.6.0 notes and acceptance checklist.
+1. Discover the exact `/data` volume or bind mount and confirm `STACK_MANAGER_ENCRYPTION_KEY` is backed up separately.
+2. Stop the container or service cleanly, archive `/data`, and verify `PRAGMA integrity_check` returns `ok`
+   (see [Backup, restore and upgrades](BACKUP_RESTORE.md)).
+3. Pin the target release tag (for example `STACK_MANAGER_VERSION=0.11.0`) and start the updated container or service.
+4. Verify `GET /api/health` returns `{"status":"ok"}`, sign in, and run **Fetch now** on a repository to confirm stored
+   credentials decrypt cleanly.
 
-## Scaling notes
+Migrations run automatically on start and only move forward (no down migrations). To roll back, stop the container,
+restore the verified pre-upgrade backup into an **empty** volume or directory with the matching encryption key, and run
+the previous pinned version. If rolling back from a security release, restrict network or reverse-proxy access first.
+See [Upgrading to v0.6.0](UPGRADING_0_6.md) for the v0.6.0 routing notes and acceptance checklist.
 
-SQLite and the in-process worker assume **one instance** per data directory. Do not run replicas against the
-same volume. Larger or multi-user installs should plan for the PostgreSQL adapter
+## Scaling and Swarm notes
+
+SQLite and the in-process worker assume **one instance** per data directory. Do not run multiple replicas against the
+same volume.
+
+When deploying on **Docker Swarm** or via **Portainer Swarm stacks**:
+
+- Pin `deploy.replicas: 1` with a node placement constraint matching the host that holds the persistent volume or bind
+  mount.
+- Set `deploy.update_config.order: stop-first` (never `start-first`, which would run two containers concurrently against
+  the same SQLite database during an upgrade).
+- Scale the service to `0` before taking a pre-upgrade backup on the pinned node.
+
+Larger or multi-user installs should plan for the PostgreSQL adapter
 (see [ARCHITECTURE.md](ARCHITECTURE.md#persistence-strategy)).

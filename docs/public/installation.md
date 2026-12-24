@@ -93,13 +93,25 @@ provenance.
 
 ## Upgrading
 
-1. Back up the data volume (see [Backup and restore](BACKUP_RESTORE.md)).
-2. Read the [release notes](https://github.com/uniskela/stack-manager/releases) for the versions in between.
-3. Set the new `STACK_MANAGER_VERSION` in `.env` and run `docker compose up -d`.
+1. Read the [release notes](https://github.com/uniskela/stack-manager/releases) for every release between your current
+   version and the target version.
+2. Confirm `STACK_MANAGER_ENCRYPTION_KEY` (and `STACK_MANAGER_SESSION_SECRET`) are backed up separately from your data.
+3. Discover your exact `/data` volume or bind mount, stop Stack Manager cleanly, archive `/data`, and verify
+   `PRAGMA integrity_check` returns `ok` (see [Backup, restore and upgrades](BACKUP_RESTORE.md)).
+4. Update the pinned image tag (for example `STACK_MANAGER_VERSION=0.11.0` in `.env` for Compose, or the pinned image
+   tag in Portainer / Docker Swarm) and start the container or service:
+   - **Docker Compose:** `docker compose pull stack-manager && docker compose up -d stack-manager`
+   - **Portainer:** Stop the stack/container before backing up; update the pinned tag and redeploy only after verifying
+     the backup.
+   - **Docker Swarm:** Keep `replicas: 1`, a single-node placement constraint, and `update_config.order: stop-first`;
+     scale to `0` for the backup on the pinned node before deploying the new tag.
+5. Verify `GET /api/health` returns `{"status":"ok"}`, sign in, and click **Fetch now** on a repository to confirm
+   stored credentials decrypt cleanly.
 
-Database migrations run automatically on start. Because the version is pinned in `.env`, nothing upgrades until you
-change it. Upgrading from v0.5.x? Follow [Upgrading to v0.6.0](UPGRADING_0_6.md), including its acceptance
-checklist before you enable automatic deployment.
+Database migrations run automatically on start and only move forward (no down migrations). Pinning an explicit version
+tag ensures upgrades happen only after you take a backup. To roll back, restore the pre-upgrade backup into an empty
+volume with the matching encryption key and previous image tag (restrict network access first if rolling back from a
+security release). Upgrading from v0.5.x? Also review [Upgrading to v0.6.0](UPGRADING_0_6.md).
 
 ## Building from source
 
