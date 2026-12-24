@@ -109,7 +109,7 @@ describe('server-rendered page access', () => {
       cookieJar.clear();
       if (token) cookieJar.set(sessionCookieName(harness.config), token);
       touched = [];
-      expect(await outcome(file, params)).toMatch(/^NEXT_REDIRECT;[^;]+;\/login;/);
+      expect(await outcome(file, params)).toMatch(/^NEXT_REDIRECT;[^;]+;\/login;\d+;$/);
       expect(touched).toEqual([]);
     }
   });
@@ -120,7 +120,8 @@ describe('server-rendered page access', () => {
       await signIn();
       const params = { workspaceId: randomUUID(), stackId: randomUUID(), repositoryId: randomUUID() };
       expect(await outcome(file, params)).toBe('NEXT_HTTP_ERROR_FALLBACK;404');
-      expect(touched).toEqual(['workspaces']);
+      // React shares the lookup between a page and its metadata in production, but not in this test.
+      expect([...new Set(touched)]).toEqual(['workspaces']);
     },
   );
 

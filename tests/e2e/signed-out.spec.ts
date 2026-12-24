@@ -4,6 +4,9 @@ import { AUTH_STATE, SAMPLE_REMOTE, SAMPLE_STATE, WORKSPACE_NAME } from './suppo
 
 test.use({ storageState: AUTH_STATE });
 
+/** The activity page names actions rather than the workspace, so its heading shows that it rendered. */
+const ACTIVITY_HEADING = 'Recent activity';
+
 /** Asks for one page segment on its own, as an in-app navigation does once the layouts are loaded. */
 function pageOnly(path: string) {
   const parts = path.split('/').filter(Boolean);
@@ -75,7 +78,9 @@ test('signed-out responses carry no workspace data', async ({ page, playwright, 
       expect(signedOut, path).toMatchObject({ status: 307, next: '/login' });
       const navigation = { RSC: '1', 'Next-Router-State-Tree': pageOnly(path) };
       // The same request must work when signed in, or the signed-out check would prove nothing.
-      expect((await fetchAll(page.request, path, navigation)).status, path).toBe(200);
+      const signedIn = await fetchAll(page.request, path, navigation);
+      expect(signedIn.status, path).toBe(200);
+      if (path.endsWith('/settings/activity')) expect(signedIn.body).toContain(ACTIVITY_HEADING);
       const bodies = [
         signedOut.body,
         (await fetchAll(visitor, path, { RSC: '1' })).body,
@@ -84,8 +89,7 @@ test('signed-out responses carry no workspace data', async ({ page, playwright, 
       for (const body of bodies) {
         expect(body, path).not.toContain(WORKSPACE_NAME);
         expect(body, path).not.toContain('Sample');
-        // The activity page names actions rather than the workspace.
-        expect(body, path).not.toContain('Workspace created');
+        expect(body, path).not.toContain(ACTIVITY_HEADING);
         if (SAMPLE_REMOTE) expect(body, path).not.toContain(SAMPLE_REMOTE);
       }
     }
