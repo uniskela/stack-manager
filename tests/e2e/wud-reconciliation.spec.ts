@@ -568,8 +568,11 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
 
   // A failed status check must not present an active batch as report-only.
   await page.route('**' + pilotEndpoint, (route) => route.abort());
-  await page.reload();
-  await page.getByText('Compose mapping pilot · 2 to confirm', { exact: true }).press('Enter');
+  await page.reload({ waitUntil: 'networkidle' });
+  const reloadedSummary = page.getByText('Compose mapping pilot · 2 to confirm', { exact: true });
+  await reloadedSummary.focus();
+  await expect(reloadedSummary).toBeFocused();
+  await reloadedSummary.press('Enter');
   await expect(page.getByText(/Could not check the pilot status/)).toBeVisible();
   await expect(pending.getByRole('link')).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Review rollback' })).toBeVisible();

@@ -101,7 +101,10 @@ export class WudPilotService {
         throw previewChanged();
 
       for (const [id, receipt] of this.#previews) if (receipt.expiresAt <= now) this.#previews.delete(id);
-      if (this.#previews.size >= MAX_PREVIEWS) this.#previews.delete(this.#previews.keys().next().value!);
+      if (this.#previews.size >= MAX_PREVIEWS) {
+        const own = [...this.#previews].find(([, receipt]) => receipt.workspaceId === workspaceId)?.[0];
+        this.#previews.delete(own ?? this.#previews.keys().next().value!);
+      }
       const id = this.newId();
       const expiresAt = new Date(now.getTime() + PREVIEW_TTL_MS);
       const pairs = choices.slice(0, WUD_PILOT_MAX_PAIRS);

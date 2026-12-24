@@ -85,6 +85,7 @@ export function WudPilotPanel({
     expectedRevisions: string[];
   } | null>(null);
   const status = useRef<HTMLOutputElement>(null);
+  const details = useRef<HTMLDetailsElement>(null);
   const checkout = useRef<HTMLSelectElement>(null);
   const previewStatus = useRef<HTMLOutputElement>(null);
   const rollbackWarning = useRef<HTMLParagraphElement>(null);
@@ -111,6 +112,10 @@ export function WudPilotPanel({
       : awaitingConfirmation.length
         ? ` · ${awaitingConfirmation.length} to confirm`
         : '';
+
+  useEffect(() => {
+    if (details.current?.open) setOpen(true);
+  }, []);
 
   useEffect(() => {
     const pending = batch?.status === 'pending';
@@ -237,6 +242,7 @@ export function WudPilotPanel({
 
   return (
     <details
+      ref={details}
       className="wud-reconciliation-details wud-pilot"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
