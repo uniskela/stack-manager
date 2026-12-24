@@ -408,6 +408,12 @@ button.list-row {
   overflow-wrap: anywhere;
 }
 
+details.wud-reconciliation-details summary {
+  min-block-size: var(--control-height-sm);
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+
 .wud-reconciliation-details li,
 .wud-reconciliation-details .check-row span {
   min-width: 0;
