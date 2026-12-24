@@ -21,7 +21,8 @@ export function StackWudMatch({
   pilotRevision?: string;
   connectionRevision: string | null;
 }>) {
-  const [result, setResult] = useState<string | null>(null);
+  // `linked` drops an old outcome once another control changes the match.
+  const [result, setResult] = useState<{ message: string; linked: boolean } | null>(null);
   const output = useRef<HTMLOutputElement>(null);
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function StackWudMatch({
         </p>
       ) : null}
       <output ref={output} tabIndex={-1}>
-        {result}
+        {result?.linked === !!binding ? result.message : null}
       </output>
       <details key={pilotRevision ? 'pilot' : 'saved'} className="narrow wud-match-details">
         <summary>

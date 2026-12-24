@@ -522,6 +522,7 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
   const expiry = page.getByText('Approval applies to this batch once and expires at').locator('time');
   await expect(expiry).toHaveAttribute('datetime', manifest.expiresAt);
   await expect(expiry).toHaveText(/\d/);
+  await expect(candidates.getByText(manifest.choices[0].commit).first()).toBeVisible();
   const [firstId, secondId] = manifest.choices.map(({ pairId }: { pairId: string }) => pairId);
   const reference = randomUUID();
   await receipt.fill(JSON.stringify({ reference, pairIds: ['f'.repeat(64)] }));
@@ -624,6 +625,16 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
     await review.click();
     await rollbackButton.click();
     await expect(page.getByText(/Pilot batch rolled back\./)).toContainText('1 removed · 1 preserved');
+
+    // An outcome from this form must not outlive a later change made by another control.
+    const removed = appTab.getByText('Stack mapping removed.', { exact: true });
+    await appTab.getByText('Edit WUD match', { exact: true }).click();
+    await appTab.getByRole('button', { name: 'Unlink from WUD' }).click();
+    await expect(removed).toBeFocused();
+    await appTab.getByRole('button', { name: 'Find WUD matches' }).click();
+    await appTab.getByRole('button', { name: 'Save this match' }).click();
+    await expect(appTab.getByText(/^Using WUD project/)).toBeVisible();
+    await expect(removed).toHaveCount(0);
   } finally {
     await appTab.close();
   }

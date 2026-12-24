@@ -207,7 +207,7 @@ export function WudBindingForm({
   connectionRevision: string | null;
   pilotRevision?: string;
   /** The form remounts when the match changes, so its parent keeps the outcome. */
-  onResult: (message: string | null) => void;
+  onResult: (result: { message: string; linked: boolean } | null) => void;
 }>) {
   const [watcher, setWatcher] = useState(binding?.watcher ?? '');
   const [project, setProject] = useState(binding?.project ?? '');
@@ -227,9 +227,12 @@ export function WudBindingForm({
           expectedPilotRevision: pilotRevision,
         },
       });
-      onResult(
-        pilotRevision ? 'Pilot match confirmed. WUD can now suggest updates.' : 'Stack mapping saved.',
-      );
+      onResult({
+        message: pilotRevision
+          ? 'Pilot match confirmed. WUD can now suggest updates.'
+          : 'Stack mapping saved.',
+        linked: true,
+      });
     });
   }
 
@@ -271,7 +274,7 @@ export function WudBindingForm({
                 });
                 setWatcher('');
                 setProject('');
-                onResult('Stack mapping removed.');
+                onResult({ message: 'Stack mapping removed.', linked: false });
               });
             }}
           >
