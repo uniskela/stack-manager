@@ -12,6 +12,32 @@ export interface WudReconciliationRules {
   clusters: { name: string; watchers: string[] }[];
 }
 
+export type WudRuleChange =
+  | { kind: 'checkout'; index: number | null; value: WudReconciliationRules['checkouts'][number] | null }
+  | { kind: 'cluster'; index: number | null; value: WudReconciliationRules['clusters'][number] | null };
+
+export type WudRuleDraft = {
+  expectedRevision: string;
+  expectedRulesRevision: string | null;
+} & ({ change: WudRuleChange } | { rules: WudReconciliationRules });
+
+export interface WudIdentitySetup {
+  revision: string;
+  rulesRevision: string | null;
+  checkoutWatchers: string[];
+  swarmWatchers: string[];
+  gitScopes: { repositoryId: string; name: string; branch: string }[];
+  checkouts: Omit<WudReconciliationRules['checkouts'][number], 'root'>[];
+  clusters: WudReconciliationRules['clusters'];
+}
+
+export type WudStackDecision = WudReconciliationReport['stacks'][number];
+
+export interface WudRulePreview {
+  previewId: string;
+  decisions: Array<{ before: WudStackDecision; after: WudStackDecision }>;
+}
+
 export const emptyWudRules: WudReconciliationRules = { destinations: [], checkouts: [], clusters: [] };
 
 export function isWudCheckoutPath(path: string): boolean {

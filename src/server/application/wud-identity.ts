@@ -115,6 +115,22 @@ function evidence(row: ReturnType<typeof observations>[number]): EvidenceRow | n
   };
 }
 
+export function observedWudIdentityWatchers(snapshot: StoredWudSnapshot) {
+  const checkouts = new Set<string>();
+  const swarm = new Set<string>();
+  for (const row of observations(snapshot)) {
+    const entry = evidence(row);
+    if (!entry || entry.conflict) continue;
+    if (entry.kind === 'swarm') swarm.add(entry.watcher);
+    else if (entry.composePath && !entry.badPath) checkouts.add(entry.watcher);
+  }
+  const compareWatchers = (left: string, right: string) => left.localeCompare(right, 'en');
+  return {
+    checkoutWatchers: [...checkouts].sort(compareWatchers),
+    swarmWatchers: [...swarm].sort(compareWatchers),
+  };
+}
+
 function scopeKey(kind: WudOrchestrator, watcher: string, project: string, cluster?: string) {
   return JSON.stringify([kind, cluster ? ['cluster', cluster] : ['watcher', watcher], project]);
 }

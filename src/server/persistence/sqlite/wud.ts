@@ -313,6 +313,7 @@ export class SqliteWudRepository implements WudRepository {
       .select({
         stack: stacks,
         branch: gitRepositoryConnections.defaultBranch,
+        repositoryName: gitRepositoryConnections.name,
         head: gitRepositoryConnections.headSha,
         binding: wudStackBindings,
         suppressed: wudSuppressedStacks.stackId,
@@ -324,7 +325,7 @@ export class SqliteWudRepository implements WudRepository {
       .where(eq(stacks.workspaceId, workspaceId))
       .orderBy(asc(stacks.id))
       .all()
-      .map(({ stack, branch, head, binding, suppressed }) => {
+      .map(({ stack, branch, repositoryName, head, binding, suppressed }) => {
         let current: WudStackBinding | null = null;
         if (binding) {
           const { sourceScope, ...values } = binding;
@@ -336,7 +337,7 @@ export class SqliteWudRepository implements WudRepository {
               sourceScope.composePath === stack.composePath,
           };
         }
-        return { ...stack, branch, head, binding: current, suppressed: suppressed !== null };
+        return { ...stack, branch, repositoryName, head, binding: current, suppressed: suppressed !== null };
       });
   }
 
@@ -398,14 +399,13 @@ export class SqliteWudRepository implements WudRepository {
   }
 
   async saveReconciliationRules(
-    ...[workspaceId, connectionRevision, previousRulesRevision, rulesRevision, rules, reconcile]: Parameters<
+    ...[workspaceId, inputKey, rulesRevision, rules, reconcile]: Parameters<
       WudRepository['saveReconciliationRules']
     >
   ) {
     return this.db.transaction((tx) => {
       const input = this.#reconciliationInput(tx, workspaceId);
-      if (input?.connection.revision !== connectionRevision || input.rulesRevision !== previousRulesRevision)
-        return false;
+      if (!input || wudReconciliationKey(input) !== inputKey) return false;
       const saved = {
         sourceId: input.connection.sourceId,
         rulesRevision,
