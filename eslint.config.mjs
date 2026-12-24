@@ -97,7 +97,9 @@ export default defineConfig([
   },
   {
     // A layout's session check does not stop the pages below it from rendering, so each segment checks.
+    // Client files keep the stricter rule above, which this one would otherwise replace.
     files: ['src/app/w/**'],
+    ignores: ['src/app/w/**/*-client.tsx'],
     rules: {
       'no-restricted-imports': [
         'error',

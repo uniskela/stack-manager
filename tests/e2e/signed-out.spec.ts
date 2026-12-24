@@ -84,6 +84,8 @@ test('signed-out responses carry no workspace data', async ({ page, playwright, 
       for (const body of bodies) {
         expect(body, path).not.toContain(WORKSPACE_NAME);
         expect(body, path).not.toContain('Sample');
+        // The activity page names actions rather than the workspace.
+        expect(body, path).not.toContain('Workspace created');
         if (SAMPLE_REMOTE) expect(body, path).not.toContain(SAMPLE_REMOTE);
       }
     }

@@ -14,17 +14,29 @@ vi.mock('next/headers', () => ({
 }));
 
 const APP_ROOT = path.join(process.cwd(), 'src/app');
-const WORKSPACE_ROOT = path.join(APP_ROOT, 'w');
 /** Pages a signed-out visitor may open. Every other page must check the session itself. */
 const PUBLIC_PAGES = ['login/page.tsx', 'setup/page.tsx'];
+/** Files outside the API that may use the service container. Workspace code goes through requireWorkspace. */
+const CONTAINER_USERS = [
+  '_lib/session.ts',
+  'login/page.tsx',
+  'onboarding/page.tsx',
+  'page.tsx',
+  'setup/page.tsx',
+];
 
 function segments(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) return entry.name === 'api' ? [] : segments(file);
-    return /^(page|layout|template|default)\.tsx$/.test(entry.name) ? [file] : [];
+    return /^(page|layout|template|default)\.[jt]sx?$/.test(entry.name) ? [file] : [];
   });
 }
+
+const appFiles = fs
+  .readdirSync(APP_ROOT, { recursive: true, encoding: 'utf8' })
+  .map((file) => file.split(path.sep).join('/'))
+  .filter((file) => /\.[jt]sx?$/.test(file) && !file.startsWith('api/'));
 
 const relative = (file: string) => path.relative(APP_ROOT, file).split(path.sep).join('/');
 const protectedSegments = segments(APP_ROOT)
@@ -45,18 +57,23 @@ function watch(container: Container): Container {
 }
 
 async function render(file: string, params: Record<string, string>) {
-  const { default: Segment } = (await import(path.join(APP_ROOT, file))) as {
-    default: (props: object) => unknown;
-  };
-  return Segment({ params: Promise.resolve(params), searchParams: Promise.resolve({}), children: null });
+  const segment = (await import(path.join(APP_ROOT, file))) as Record<string, (props: object) => unknown>;
+  const props = { params: Promise.resolve(params), searchParams: Promise.resolve({}), children: null };
+  // Next.js also runs generateMetadata on its own, so it needs the same check as the component.
+  const run = async (name: string) => segment[name]!(props);
+  const results = await Promise.allSettled(
+    ['default', 'generateMetadata'].filter((name) => name in segment).map(run),
+  );
+  return results.map((result) =>
+    result.status === 'fulfilled' ? 'rendered' : (result.reason.digest ?? String(result.reason)),
+  );
 }
 
-/** The marker Next.js puts on redirect() and notFound() errors. */
-const outcome = (file: string, params: Record<string, string>) =>
-  render(file, params).then(
-    () => 'rendered',
-    (error: { digest?: string; message: string }) => error.digest ?? error.message,
-  );
+/** The marker Next.js puts on redirect() and notFound() errors, for every entry point of the file. */
+async function outcome(file: string, params: Record<string, string>): Promise<string> {
+  const outcomes = [...new Set(await render(file, params))];
+  return outcomes.join(' and ');
+}
 
 beforeEach(async () => {
   harness = await createHarness();
@@ -107,12 +124,15 @@ describe('server-rendered page access', () => {
     },
   );
 
-  it('keeps the service container out of workspace pages except through the guard', () => {
-    const files = fs
-      .readdirSync(WORKSPACE_ROOT, { recursive: true, encoding: 'utf8' })
-      .filter((file) => /\.tsx?$/.test(file));
-    for (const file of files) {
-      expect(fs.readFileSync(path.join(WORKSPACE_ROOT, file), 'utf8'), file).not.toContain('getContainer');
-    }
+  it('lets only listed files outside the API reach the service container', () => {
+    const users = appFiles.filter((file) =>
+      /\bgetContainer\b/.test(fs.readFileSync(path.join(APP_ROOT, file), 'utf8')),
+    );
+    expect(users.sort()).toEqual(CONTAINER_USERS);
+  });
+
+  // route-coverage.test.ts proves sign-in is required, but only for handlers under src/app/api.
+  it('has no route handlers outside the API folder', () => {
+    expect(appFiles.filter((file) => /(^|\/)route\.[jt]sx?$/.test(file))).toEqual([]);
   });
 });
