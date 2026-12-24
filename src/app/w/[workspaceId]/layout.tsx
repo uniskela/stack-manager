@@ -1,6 +1,5 @@
-import { getContainer } from '@/server/container';
 import { AppShell } from '@/ui/shell/app-shell';
-import { orNotFound, requireSession } from '../../_lib/session';
+import { requireWorkspace } from '@/app/_lib/session';
 
 export default async function WorkspaceLayout({
   children,
@@ -9,10 +8,8 @@ export default async function WorkspaceLayout({
   children: React.ReactNode;
   params: Promise<{ workspaceId: string }>;
 }) {
-  const session = await requireSession();
-  const { workspaceId } = await params;
-  const { workspaces } = getContainer();
-  const [workspace, all] = await Promise.all([orNotFound(workspaces.get(workspaceId)), workspaces.list()]);
+  const { workspace, session, container } = await requireWorkspace(params);
+  const all = await container.workspaces.list();
   return (
     <>
       <a className="skip-link" href="#main">

@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { GitWebhookSettings } from '@/ui/git-webhook-settings';
 import { CredentialActions } from '@/ui/credential-actions';
 import { LocalTime } from '@/ui/local-time';
@@ -9,7 +8,7 @@ import { StatusPill } from '@/ui/primitives/status-pill';
 import { RemoveRepository, RepositoryActions } from '@/ui/repository-actions';
 import { RepositoryAutoFetchSettings } from '@/ui/repository-auto-fetch-settings';
 import { StackDiscovery } from '@/ui/source/stack-discovery';
-import { orNotFound } from '../../../../_lib/session';
+import { orNotFound, requireWorkspace } from '@/app/_lib/session';
 
 export const metadata: Metadata = { title: 'Repository' };
 
@@ -20,8 +19,8 @@ export default async function RepositoryPage({
 }: {
   params: Promise<{ workspaceId: string; repositoryId: string }>;
 }) {
-  const { workspaceId, repositoryId } = await params;
-  const { repositories, stacks, gitWebhooks, config } = getContainer();
+  const { workspaceId, repositoryId, container } = await requireWorkspace(params);
+  const { repositories, stacks, gitWebhooks, config } = container;
   const webhook = await orNotFound(gitWebhooks.settings(workspaceId, repositoryId));
   const repo = await orNotFound(repositories.get(workspaceId, repositoryId));
   const branches = await repositories.branches(workspaceId, repositoryId);

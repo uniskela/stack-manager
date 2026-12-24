@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { DocWorkspace } from '@/ui/source/doc-workspace';
 import { NotFetched, repositorySourceApi } from '../../../../../_lib/repository-source';
 import { markdownDocs, resolveRequested } from '../../../../../_lib/source';
@@ -14,8 +14,8 @@ export default async function RepositoryDocsPage({
   params: Promise<{ workspaceId: string; repositoryId: string }>;
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const { workspaceId, repositoryId } = await params;
-  const { repositories, source } = getContainer();
+  const { workspaceId, repositoryId, container } = await requireWorkspace(params);
+  const { repositories, source } = container;
   const repo = await repositories.get(workspaceId, repositoryId);
   if (!repo.headSha) return <NotFetched />;
   const tree = await source.tree(workspaceId, repositoryId, '');

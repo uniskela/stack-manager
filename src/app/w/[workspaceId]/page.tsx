@@ -1,7 +1,8 @@
+import { requireWorkspace } from '@/app/_lib/session';
+import type { Container } from '@/server/container';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { getContainer } from '@/server/container';
 import { loadDashboardDraftCounts } from '@/server/application/dashboard-draft-counts';
 import { safeErrorMessage } from '@/server/security/redact';
 import {
@@ -25,12 +26,10 @@ import { CircleAlert, CircleCheck, FilePen, FolderGit2, GitPullRequestArrow } fr
 export const metadata: Metadata = { title: 'Dashboard' };
 
 export default async function DashboardPage({ params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  const container = getContainer();
+  const { workspaceId, workspace, container } = await requireWorkspace(params);
   const base = `/w/${workspaceId}`;
 
-  const [workspace, repositories, stackList, events, outdatedDrafts] = await Promise.all([
-    container.workspaces.get(workspaceId),
+  const [repositories, stackList, events, outdatedDrafts] = await Promise.all([
     container.repositories.list(workspaceId),
     container.stacks.list(workspaceId),
     container.audit.list({
@@ -156,7 +155,7 @@ export default async function DashboardPage({ params }: { params: Promise<{ work
         actions={<ButtonLink href={`${base}/stacks/image-updates`}>Review image updates</ButtonLink>}
       >
         <Suspense fallback={<p className="muted">Checking WUD coverage…</p>}>
-          <DashboardImageUpdates workspaceId={workspaceId} />
+          <DashboardImageUpdates workspaceId={workspaceId} imageUpdates={container.imageUpdates} />
         </Suspense>
       </Section>
 
@@ -264,8 +263,10 @@ export default async function DashboardPage({ params }: { params: Promise<{ work
   );
 }
 
-async function DashboardImageUpdates({ workspaceId }: Readonly<{ workspaceId: string }>) {
-  const { imageUpdates } = getContainer();
+async function DashboardImageUpdates({
+  workspaceId,
+  imageUpdates,
+}: Readonly<{ workspaceId: string; imageUpdates: Container['imageUpdates'] }>) {
   const base = `/w/${workspaceId}`;
   const queue = await imageUpdates.queue(workspaceId).catch(() => null);
   if (!queue) return <p className="muted">Could not load the WUD update counts.</p>;

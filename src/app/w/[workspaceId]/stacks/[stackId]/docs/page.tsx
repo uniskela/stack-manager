@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { relativeTo } from '@/shared/source/paths';
 import { DocWorkspace } from '@/ui/source/doc-workspace';
 import { markdownDocs, resolveRequested } from '../../../../../_lib/source';
@@ -13,8 +13,8 @@ export default async function StackDocsPage({
   params: Promise<{ workspaceId: string; stackId: string }>;
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const { workspaceId, stackId } = await params;
-  const { stacks, source } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { stacks, source } = container;
   const stack = await stacks.get(workspaceId, stackId);
   const tree = await source.tree(workspaceId, stack.repository.id, stack.rootPath);
   const docs = markdownDocs(tree.entries, stack.rootPath);

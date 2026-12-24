@@ -1,3 +1,4 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/ui/primitives/page-header';
 import { SettingsNav } from '@/ui/settings/settings-nav';
@@ -11,7 +12,7 @@ export default async function SettingsLayout({
   children: React.ReactNode;
   params: Promise<{ workspaceId: string }>;
 }) {
-  const { workspaceId } = await params;
+  const { workspaceId } = await requireWorkspace(params);
   const base = `/w/${workspaceId}/settings`;
 
   return (

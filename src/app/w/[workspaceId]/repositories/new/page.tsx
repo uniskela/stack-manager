@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { ConnectRepositoryForm } from '@/ui/connect-repository-form';
 import { Steps } from '@/ui/form';
 import { Breadcrumbs } from '@/ui/primitives/breadcrumbs';
@@ -15,9 +15,8 @@ export default async function NewRepositoryPage({
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const { workspaceId } = await params;
+  const { workspaceId, container } = await requireWorkspace(params);
   const onboarding = (await searchParams).onboarding === '1';
-  const container = getContainer();
   const providers = container.gitProviders
     .descriptors()
     .map(({ type, displayName, exampleUrl, tokenHelp }) => ({

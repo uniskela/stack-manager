@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { ChangesView } from '@/ui/source/changes-view';
-import { requireSession } from '@/app/_lib/session';
+import { requireWorkspace } from '@/app/_lib/session';
 
 export const metadata: Metadata = { title: 'Changes' };
 
@@ -10,9 +9,8 @@ export default async function StackChangesPage({
 }: {
   params: Promise<{ workspaceId: string; stackId: string }>;
 }) {
-  const { workspaceId, stackId } = await params;
-  const session = await requireSession();
-  const { stacks, source, auth } = getContainer();
+  const { workspaceId, stackId, session, container } = await requireWorkspace(params);
+  const { stacks, source, auth } = container;
   const stack = await stacks.get(workspaceId, stackId);
   const [changes, identity] = await Promise.all([
     source.changes(workspaceId, stack.repository.id, stack.rootPath),

@@ -1,20 +1,19 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { getContainer } from '@/server/container';
 import { normalizeRemoteUrl } from '@/server/domain/git-repository';
 import { WudConnectionForm, WudRefresh } from '@/ui/image-updates/forms';
 import { StackWudMatch } from '@/ui/image-updates/stack-match';
 import { ButtonLink } from '@/ui/primitives/button';
 import { Section, SectionTitle } from '@/ui/primitives/section';
-import { orNotFound } from '../../../../../../_lib/session';
+import { orNotFound, requireWorkspace } from '@/app/_lib/session';
 
 export const metadata: Metadata = { title: 'Image update setup' };
 
 export default async function ImageUpdateSetupPage({
   params,
 }: Readonly<{ params: Promise<{ workspaceId: string; stackId: string }> }>) {
-  const { workspaceId, stackId } = await params;
-  const { stacks, repositories, imageUpdates, imageUpdateStaging, config } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { stacks, repositories, imageUpdates, imageUpdateStaging, config } = container;
   const [stack, settings, mapping, workflow] = await Promise.all([
     orNotFound(stacks.get(workspaceId, stackId)),
     imageUpdates.settings(workspaceId),

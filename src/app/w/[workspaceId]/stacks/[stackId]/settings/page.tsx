@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { languageFor } from '@/shared/source/paths';
 import { Section } from '@/ui/primitives/section';
 import { DeleteStack, StackSettingsForm } from '@/ui/source/stack-settings';
@@ -11,8 +11,8 @@ export default async function StackSettingsPage({
 }: {
   params: Promise<{ workspaceId: string; stackId: string }>;
 }) {
-  const { workspaceId, stackId } = await params;
-  const { stacks, source, repositories } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { stacks, source, repositories } = container;
   const stack = await stacks.get(workspaceId, stackId);
   const repository = await repositories.get(workspaceId, stack.repository.id);
   const tree = await source.tree(workspaceId, stack.repository.id, stack.rootPath);

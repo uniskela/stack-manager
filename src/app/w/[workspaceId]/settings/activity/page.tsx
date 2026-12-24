@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import Link from 'next/link';
-import { getContainer } from '@/server/container';
 import { auditActionLabel } from '@/shared/audit/labels';
 import { auditEntityHref } from '@/shared/audit/links';
 import { LocalTime } from '@/ui/local-time';
@@ -8,8 +8,8 @@ import { StatusPill } from '@/ui/primitives/status-pill';
 import { TableWrap } from '@/ui/primitives/table-wrap';
 
 export default async function SettingsActivityPage({ params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  const events = await getContainer().audit.list({ workspaceId, limit: 25 });
+  const { workspaceId, container } = await requireWorkspace(params);
+  const events = await container.audit.list({ workspaceId, limit: 25 });
 
   return (
     <>

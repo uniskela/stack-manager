@@ -1,6 +1,6 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { getContainer } from '@/server/container';
 import { ImageUpdateTable } from '@/ui/image-updates/image-table';
 import { ImageUpdatePlanner } from '@/ui/image-updates/planner';
 import { StackWudMatch } from '@/ui/image-updates/stack-match';
@@ -20,8 +20,8 @@ export default async function StackImageUpdatesPage({
 }: Readonly<{
   params: Promise<{ workspaceId: string; stackId: string }>;
 }>) {
-  const { workspaceId, stackId } = await params;
-  const { imageUpdates, imageUpdateStaging } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { imageUpdates, imageUpdateStaging } = container;
   const [view, repositoryWorkflow] = await Promise.all([
     imageUpdates.stack(workspaceId, stackId),
     imageUpdateStaging.usesRepositoryWorkflow(workspaceId, stackId).catch(() => false),

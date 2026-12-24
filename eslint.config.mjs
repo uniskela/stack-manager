@@ -96,6 +96,24 @@ export default defineConfig([
     },
   },
   {
+    // A layout's session check does not stop the pages below it from rendering, so each segment checks.
+    files: ['src/app/w/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/server/container', '**/server/container'],
+              importNamePattern: '^(?!Container$)',
+              message: 'Use requireWorkspace(params) from src/app/_lib/session.ts to reach services.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['scripts/**', 'tests/**', '**/*.test.ts'],
     rules: { 'no-console': 'off' },
   },

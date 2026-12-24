@@ -1,12 +1,11 @@
 import { Folder, FolderGit2, GitBranch, GitCommitHorizontal, Hourglass, PencilLine } from 'lucide-react';
 import Link from 'next/link';
-import { getContainer } from '@/server/container';
 import { EmptyState } from '@/ui/primitives/empty-state';
 import { PageHeader } from '@/ui/primitives/page-header';
 import { StackTabs } from '@/ui/source/stack-tabs';
 import { StackBreadcrumbs } from '@/ui/stacks/stack-breadcrumbs';
 import { StackSwitcher } from '@/ui/stacks/stack-switcher';
-import { orNotFound } from '../../../../_lib/session';
+import { orNotFound, requireWorkspace } from '@/app/_lib/session';
 
 export default async function StackLayout({
   children,
@@ -15,8 +14,8 @@ export default async function StackLayout({
   children: React.ReactNode;
   params: Promise<{ workspaceId: string; stackId: string }>;
 }) {
-  const { workspaceId, stackId } = await params;
-  const { stacks, source } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { stacks, source } = container;
   const stack = await orNotFound(stacks.get(workspaceId, stackId));
   const fetched = stack.repository.headSha !== null;
   const [drafts, siblings] = await Promise.all([

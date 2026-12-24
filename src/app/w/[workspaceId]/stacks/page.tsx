@@ -1,6 +1,6 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import { Layers, Plus } from 'lucide-react';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { ButtonLink } from '@/ui/primitives/button';
 import { EmptyState } from '@/ui/primitives/empty-state';
 import { PageHeader } from '@/ui/primitives/page-header';
@@ -9,8 +9,8 @@ import { OrganisedStacks } from '@/ui/stacks/organised-stacks';
 export const metadata: Metadata = { title: 'Stacks' };
 
 export default async function StacksPage({ params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  const { stacks, source } = getContainer();
+  const { workspaceId, container } = await requireWorkspace(params);
+  const { stacks, source } = container;
   const list = await stacks.list(workspaceId);
 
   if (list.length === 0) {

@@ -1,4 +1,4 @@
-import { getContainer } from '@/server/container';
+import { requireWorkspace } from '@/app/_lib/session';
 import { CredentialActions } from '@/ui/credential-actions';
 import { LocalTime } from '@/ui/local-time';
 import { ButtonLink } from '@/ui/primitives/button';
@@ -10,8 +10,7 @@ export default async function SettingsCredentialsPage({
 }: {
   params: Promise<{ workspaceId: string }>;
 }) {
-  const { workspaceId } = await params;
-  const container = getContainer();
+  const { workspaceId, container } = await requireWorkspace(params);
   const [credentials, repositories] = await Promise.all([
     container.credentials.list(workspaceId),
     container.repositories.list(workspaceId),

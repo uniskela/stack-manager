@@ -26,6 +26,8 @@ See [docs/public/plans/MVP_PLAN.md](docs/public/plans/MVP_PLAN.md) and the code 
   Please derives versions and the changelog from them. See [docs/public/RELEASING.md](docs/public/RELEASING.md).
 - Schema changes: edit `src/server/persistence/schema.ts`, run `pnpm db:generate`, commit the migration.
 - API routes: always wrap handlers with `defineRoute` (auth is default-deny; a coverage test enforces this).
+- Pages and layouts under `src/app/w`: call `requireWorkspace(params)` first and use the services it returns. Next.js
+  renders each segment independently, so a check in a parent layout does not protect a page (a test enforces this).
 - Services receive dependencies through `src/server/container.ts`; depend on ports, not Drizzle.
 - Never return credential ciphertext/plaintext from APIs; decrypt only via `CredentialService.withPlaintext`.
 - Pass anything user- or provider-derived through the redacting logger/audit APIs; job payloads carry ids only.

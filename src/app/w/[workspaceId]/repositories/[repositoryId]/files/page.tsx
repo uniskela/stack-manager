@@ -1,5 +1,5 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { basename, isComposeFileName, isEnvTemplateName } from '@/shared/source/paths';
 import { StackEditor } from '@/ui/source/stack-editor';
 import { NotFetched, repositorySourceApi } from '../../../../../_lib/repository-source';
@@ -18,8 +18,8 @@ export default async function RepositoryFilesPage({
   params: Promise<{ workspaceId: string; repositoryId: string }>;
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const { workspaceId, repositoryId } = await params;
-  const { repositories, stacks, source } = getContainer();
+  const { workspaceId, repositoryId, container } = await requireWorkspace(params);
+  const { repositories, stacks, source } = container;
   const repo = await repositories.get(workspaceId, repositoryId);
   if (!repo.headSha) return <NotFetched />;
   const tree = await source.tree(workspaceId, repositoryId, '');

@@ -1,9 +1,8 @@
-import { getContainer } from '@/server/container';
 import { Breadcrumbs } from '@/ui/primitives/breadcrumbs';
 import { PageHeader } from '@/ui/primitives/page-header';
 import { StatusPill } from '@/ui/primitives/status-pill';
 import { RepositoryTabs } from '@/ui/source/repository-tabs';
-import { orNotFound } from '../../../../_lib/session';
+import { orNotFound, requireWorkspace } from '@/app/_lib/session';
 
 export default async function RepositoryLayout({
   children,
@@ -12,8 +11,8 @@ export default async function RepositoryLayout({
   children: React.ReactNode;
   params: Promise<{ workspaceId: string; repositoryId: string }>;
 }) {
-  const { workspaceId, repositoryId } = await params;
-  const { repositories, source } = getContainer();
+  const { workspaceId, repositoryId, container } = await requireWorkspace(params);
+  const { repositories, source } = container;
   const repo = await orNotFound(repositories.get(workspaceId, repositoryId));
   const drafts = repo.headSha ? await source.countDrafts(repo.id, '') : 0;
 

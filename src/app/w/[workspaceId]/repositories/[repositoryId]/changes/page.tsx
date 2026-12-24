@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { ChangesView } from '@/ui/source/changes-view';
-import { requireSession } from '@/app/_lib/session';
+import { requireWorkspace } from '@/app/_lib/session';
 import { NotFetched, repositorySourceApi } from '@/app/_lib/repository-source';
 
 export const metadata: Metadata = { title: 'Changes' };
@@ -12,9 +11,8 @@ export default async function RepositoryChangesPage({
 }: {
   params: Promise<{ workspaceId: string; repositoryId: string }>;
 }) {
-  const { workspaceId, repositoryId } = await params;
-  const session = await requireSession();
-  const { repositories, source, auth } = getContainer();
+  const { workspaceId, repositoryId, session, container } = await requireWorkspace(params);
+  const { repositories, source, auth } = container;
   const repo = await repositories.get(workspaceId, repositoryId);
   if (!repo.headSha) return <NotFetched />;
   const [changes, identity] = await Promise.all([

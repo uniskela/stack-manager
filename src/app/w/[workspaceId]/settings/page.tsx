@@ -1,10 +1,9 @@
-import { getContainer } from '@/server/container';
+import { requireWorkspace } from '@/app/_lib/session';
 import { Section } from '@/ui/primitives/section';
 import { RenameWorkspaceForm } from '@/ui/workspace-form';
 
 export default async function SettingsGeneralPage({ params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  const workspace = await getContainer().workspaces.get(workspaceId);
+  const { workspace } = await requireWorkspace(params);
 
   return (
     <Section id="ws-general" title="Workspace">

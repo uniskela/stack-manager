@@ -1,7 +1,7 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import { FolderGit2, Plus } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { getContainer } from '@/server/container';
 import { LocalTime } from '@/ui/local-time';
 import { ButtonLink } from '@/ui/primitives/button';
 import { EmptyState } from '@/ui/primitives/empty-state';
@@ -11,8 +11,8 @@ import { StatusPill } from '@/ui/primitives/status-pill';
 export const metadata: Metadata = { title: 'Repositories' };
 
 export default async function RepositoriesPage({ params }: { params: Promise<{ workspaceId: string }> }) {
-  const { workspaceId } = await params;
-  const repositories = await getContainer().repositories.list(workspaceId);
+  const { workspaceId, container } = await requireWorkspace(params);
+  const repositories = await container.repositories.list(workspaceId);
   const connectHref = `/w/${workspaceId}/repositories/new`;
 
   if (repositories.length === 0) {

@@ -1,8 +1,9 @@
+import { requireWorkspace } from '@/app/_lib/session';
+import type { Container } from '@/server/container';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
 import type { ImageUpdateService } from '@/server/application/image-update-service';
-import { getContainer } from '@/server/container';
 import { WudRefresh } from '@/ui/image-updates/forms';
 import { ImageUpdateTable } from '@/ui/image-updates/image-table';
 import { WudMappingDiscovery } from '@/ui/image-updates/mapping-discovery';
@@ -23,8 +24,8 @@ export default async function WorkspaceImageUpdatesPage({
   searchParams: Promise<{ view?: string }>;
   params: Promise<{ workspaceId: string }>;
 }>) {
-  const { workspaceId } = await params;
-  const { imageUpdates, config } = getContainer();
+  const { workspaceId, container } = await requireWorkspace(params);
+  const { imageUpdates, config } = container;
   const [
     { connection, refreshing },
     { inventory, allStacks, needsSetup, counts, observationReport },
@@ -103,7 +104,7 @@ export default async function WorkspaceImageUpdatesPage({
         ))}
       </nav>
       <Suspense fallback={null}>
-        <OpenImageUpdatePullRequests workspaceId={workspaceId} />
+        <OpenImageUpdatePullRequests workspaceId={workspaceId} review={container.wudImageUpdateReview} />
       </Suspense>
       {view === 'setup' ? (
         <WudSetupList
@@ -188,9 +189,11 @@ function WudSetupList({
   );
 }
 
-async function OpenImageUpdatePullRequests({ workspaceId }: Readonly<{ workspaceId: string }>) {
-  const { wudImageUpdateReview } = getContainer();
-  const queue = await wudImageUpdateReview.list(workspaceId);
+async function OpenImageUpdatePullRequests({
+  workspaceId,
+  review,
+}: Readonly<{ workspaceId: string; review: Container['wudImageUpdateReview'] }>) {
+  const queue = await review.list(workspaceId);
   if (!queue.pulls.length && !queue.unreadableRepositories) return null;
   return <ImageUpdatePullRequests workspaceId={workspaceId} queue={queue} />;
 }

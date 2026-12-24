@@ -1,6 +1,6 @@
+import { requireWorkspace } from '@/app/_lib/session';
 import { KeyRound, Variable } from 'lucide-react';
 import type { Metadata } from 'next';
-import { getContainer } from '@/server/container';
 import { analyzeCompose, parseEnvTemplate } from '@/shared/source/compose';
 import { resolveRelative } from '@/shared/source/links';
 import { basename, dirname, isEnvTemplateName, normalizeRepoPath, relativeTo } from '@/shared/source/paths';
@@ -21,8 +21,8 @@ export default async function StackEnvironmentPage({
 }: {
   params: Promise<{ workspaceId: string; stackId: string }>;
 }) {
-  const { workspaceId, stackId } = await params;
-  const { stacks, source } = getContainer();
+  const { workspaceId, stackId, container } = await requireWorkspace(params);
+  const { stacks, source } = container;
   const stack = await stacks.get(workspaceId, stackId);
   const repo = stack.repository.id;
   const tree = await source.tree(workspaceId, repo, stack.rootPath);
