@@ -21,10 +21,10 @@ test('runs and reads a workspace WUD report with no unbound stacks', async ({ pa
     workspace: { id },
   } = await created.json();
   const fixtureDir = readFileSync(path.join(marker, 'database-directory'), 'utf8').trim();
-  const database = new DatabaseSync(path.join(fixtureDir, 'stack-manager.sqlite'));
   const credential = randomUUID();
   const revision = randomUUID();
   const now = Date.now();
+  const database = new DatabaseSync(path.join(fixtureDir, 'stack-manager.sqlite'));
   try {
     database.exec('PRAGMA busy_timeout = 5000');
     // A fresh stored snapshot runs the report without opening a connection or reading a token.
@@ -133,12 +133,12 @@ test('previews and saves shared identity, then recovers from an edit in another 
     workspace: { id },
   } = await created.json();
   const directory = readFileSync(path.join(marker, 'database-directory'), 'utf8').trim();
-  const database = new DatabaseSync(path.join(directory, 'stack-manager.sqlite'));
   const credential = randomUUID();
   const revision = randomUUID();
   const repo = randomUUID();
   const now = Date.now();
   const longWatcher = 'swarm-node-'.padEnd(128, 'w');
+  const database = new DatabaseSync(path.join(directory, 'stack-manager.sqlite'));
   try {
     database.exec('PRAGMA busy_timeout = 5000');
     database
@@ -262,7 +262,32 @@ test('previews and saves shared identity, then recovers from an edit in another 
   await page.getByRole('button', { name: 'Save identity rule' }).click();
   await expect(page.getByText('Identity rule saved.')).toBeFocused();
 
-  await page.getByRole('button', { name: 'Set up deployment identity' }).click();
+  // The tracked branch can disappear after a rule was saved, even when only one replacement remains.
+  const savedSetup = await (await page.request.get(endpoint + '/identity')).json();
+  await page.route('**/image-updates/reconciliation/identity', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      json: {
+        ...savedSetup,
+        gitScopes: [{ ...savedSetup.gitScopes[0], branch: 'different-branch' }],
+      },
+    });
+  });
+  await openSetup.click();
+  await page.getByRole('button', { name: 'Edit checkout 1' }).click();
+  const scope = form.getByLabel('Tracked repository and branch');
+  await expect(scope).toHaveValue('');
+  await expect(scope).toHaveAccessibleDescription(
+    'The saved Git source is no longer tracked. Choose a replacement to edit this checkout.',
+  );
+  await form.getByLabel('Verified checkout path').fill('/synthetic/checkout');
+  expect(await scope.evaluate((node: HTMLSelectElement) => node.validity.valueMissing)).toBe(true);
+  await scope.selectOption('0');
+  await expect(scope).toHaveValue('0');
+  await page.getByRole('button', { name: 'Close identity setup' }).click();
+  await page.unroute('**/image-updates/reconciliation/identity');
+
+  await openSetup.click();
   await page.getByRole('button', { name: 'Add Swarm cluster' }).click();
   const swarm = page.getByRole('group', { name: 'Verified Swarm cluster' });
   const membership = swarm.getByRole('group', { name: 'Watchers in this cluster' });

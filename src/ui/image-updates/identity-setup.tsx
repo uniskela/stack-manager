@@ -288,7 +288,8 @@ function CheckoutForm(props: RuleFormProps) {
   const scopeIndex = setup.gitScopes.findIndex(
     ({ repositoryId, branch }) => checkout?.repositoryId === repositoryId && checkout.branch === branch,
   );
-  const soleScope = setup.gitScopes.length === 1 ? '0' : '';
+  const soleScope = !checkout && setup.gitScopes.length === 1 ? '0' : '';
+  const missingScope = !!checkout && scopeIndex < 0;
   const defaultScope = scopeIndex >= 0 ? String(scopeIndex) : soleScope;
 
   function submit(data: FormData) {
@@ -336,7 +337,13 @@ function CheckoutForm(props: RuleFormProps) {
       </div>
       <div className="field">
         <label htmlFor={id + '-git'}>Tracked repository and branch</label>
-        <select id={id + '-git'} name="gitScope" defaultValue={defaultScope} required>
+        <select
+          id={id + '-git'}
+          name="gitScope"
+          defaultValue={defaultScope}
+          aria-describedby={missingScope ? id + '-git-hint' : undefined}
+          required
+        >
           <option value="" disabled>
             Choose a repository and branch
           </option>
@@ -346,6 +353,11 @@ function CheckoutForm(props: RuleFormProps) {
             </option>
           ))}
         </select>
+        {missingScope && (
+          <span className="hint" id={id + '-git-hint'}>
+            The saved Git source is no longer tracked. Choose a replacement to edit this checkout.
+          </span>
+        )}
       </div>
       <div className="field">
         <label htmlFor={id + '-root'}>Verified checkout path</label>
