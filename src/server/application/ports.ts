@@ -129,26 +129,26 @@ export interface EnqueueJobInput {
   now: Date;
 }
 
+export type JobLease = Pick<Job, 'id' | 'attempts'> & { leaseOwner: string };
+
 export interface JobRepository {
   /** Inserts a pending job. If `dedupeKey` matches an active (pending/running) job, returns that job instead. */
   enqueue(input: EnqueueJobInput): Promise<{ job: Job; created: boolean }>;
   findById(id: string): Promise<Job | null>;
   findLatestByDedupeKey(dedupeKey: string): Promise<Job | null>;
-  /** Atomically claims the next due pending job, setting status=running and lease fields. */
-  claimNext(owner: string, now: Date, leaseTtlMs: number, types: readonly string[]): Promise<Job | null>;
-  /** Extends the lease if `owner` still holds it. Returns false if the lease was lost. */
-  heartbeat(id: string, owner: string, now: Date, leaseTtlMs: number): Promise<boolean>;
-  /** Terminal/retry transitions are fenced on `leaseOwner`; they return false if the lease was lost. */
-  markSucceeded(id: string, owner: string, now: Date, continuation?: EnqueueJobInput): Promise<boolean>;
-  markRetry(id: string, owner: string, now: Date, error: string, runAfter: Date): Promise<boolean>;
-  markFailed(
-    id: string,
+  /** Atomically claims the next due pending job. Use a distinct owner for each claim. */
+  claimNext(
     owner: string,
     now: Date,
-    error: string,
-    status: 'failed' | 'dead',
-  ): Promise<boolean>;
-  recordAcceptance(id: string, owner: string, now: Date): Promise<boolean>;
+    leaseTtlMs: number,
+    types: readonly string[],
+  ): Promise<(Job & JobLease) | null>;
+  /** Lease mutations require a current owner, attempt and unexpired lease. */
+  heartbeat(lease: JobLease, now: Date, leaseTtlMs: number): Promise<boolean>;
+  markSucceeded(lease: JobLease, now: Date, continuation?: EnqueueJobInput): Promise<boolean>;
+  markRetry(lease: JobLease, now: Date, error: string, runAfter: Date): Promise<boolean>;
+  markFailed(lease: JobLease, now: Date, error: string, status: 'failed' | 'dead'): Promise<boolean>;
+  recordAcceptance(lease: JobLease, now: Date): Promise<boolean>;
   /**
    * Requeues running jobs whose lease expired (crash/restart recovery, ADR 0002): status=pending,
    * lease cleared, attempts+1, runAfter backoff; jobs out of attempts become `dead`.

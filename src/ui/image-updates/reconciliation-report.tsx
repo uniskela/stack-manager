@@ -1,12 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { WudMatchReason, WudReconciliationView, WudStackDecision } from '@/shared/wud-reconciliation';
 import { api, ApiError } from '@/ui/api';
 import { FormError } from '@/ui/form';
 import { Button } from '@/ui/primitives/button';
 
+import { WudPilotPanel } from './wud-pilot';
 import { WudIdentityEditor } from './identity-setup';
 import { WudDecision, wudDecisionStatus } from './reconciliation-decision';
 
@@ -18,6 +19,7 @@ const exceptionActions: Partial<Record<WudMatchReason, string>> = {
   multiple_stacks: 'Resolve competing deployments',
   connection_changed: 'Review saved matches',
   source_changed: 'Review saved matches',
+  pilot_confirmation: 'Confirm pilot matches',
   target_missing: 'Check WUD visibility',
   source_unavailable: 'Check Git sources',
   no_match: 'Check WUD visibility',
@@ -54,6 +56,11 @@ export function WudReconciliationReport({
   const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState('');
   const view = polled?.initial === initial ? polled.view : initial;
+  const refreshReport = useCallback(() => {
+    void api<WudReconciliationView>(endpoint)
+      .then((next) => setPolled({ initial, view: next }))
+      .catch(() => setError('Could not check report status.'));
+  }, [endpoint, initial]);
 
   useEffect(() => {
     if (!workerEnabled || view.status === 'disconnected' || requesting) return;
@@ -129,16 +136,14 @@ export function WudReconciliationReport({
         {view.readError === 'unavailable' ? ' Check the WUD connection.' : null}
       </output>
       <FormError message={error} />
-      {view.status !== 'disconnected' && (
-        <WudIdentityEditor
-          endpoint={endpoint}
-          onSaved={() => {
-            void api<WudReconciliationView>(endpoint)
-              .then((next) => setPolled({ initial, view: next }))
-              .catch(() => setError('The rule was saved. Could not check report status.'));
-          }}
-        />
-      )}
+      {view.status !== 'disconnected' && <WudIdentityEditor endpoint={endpoint} onSaved={refreshReport} />}
+      <WudPilotPanel
+        workspaceId={workspaceId}
+        endpoint={endpoint}
+        connected={view.status !== 'disconnected'}
+        workerEnabled={workerEnabled}
+        onChange={refreshReport}
+      />
       {report ? (
         <details className="wud-reconciliation-details">
           <summary>

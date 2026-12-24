@@ -34,6 +34,7 @@ import {
   type WudIdentitySource,
 } from './wud-identity';
 import {
+  wudPilotInputFingerprint,
   wudReconciliationKey,
   type WudConnection,
   type WudReconciliationInput,
@@ -41,6 +42,7 @@ import {
   type WudStackBinding,
 } from './wud-ports';
 import { summarizeWudInventory, summarizeWudSnapshot, type WudStackInventory } from './wud-reconciliation';
+import { isStaleWudSnapshot as isStaleSnapshot, type WudPilotPair } from './wud-pilot-ports';
 import { wudDraftRules, wudRulePreviewFingerprint } from './wud-rule-draft';
 
 export const WUD_REFRESH_JOB = 'wud_refresh';
@@ -124,7 +126,7 @@ export class ImageUpdateService {
       connection,
       credential,
       input.expectedRevision,
-      this.#reconcileRequest(connection),
+      this.reportJob(connection),
       input.replaceSource,
     );
     await this.audit.record({
@@ -187,7 +189,7 @@ export class ImageUpdateService {
     return this.repo.recordRefresh(workspaceId, revision, attemptedAt, {
       observations,
       snapshotId: this.newId(),
-      reconcile: scheduleReport ? this.#reconcileRequest(connection) : undefined,
+      reconcile: scheduleReport ? this.reportJob(connection) : undefined,
     });
   }
 
@@ -259,7 +261,7 @@ export class ImageUpdateService {
     onSourceChanged = () => {
       throw new Error('Tracked Git source changed during reconciliation.');
     },
-  ): Promise<{ readFailed: boolean; source: WudIdentitySource }[]> {
+  ): Promise<{ readFailed: boolean; source: WudIdentitySource; blob: string | null }[]> {
     const reads = await readConcurrently(input.stacks, 8, async (stack) => {
       signal.throwIfAborted();
       let readFailed = false;
@@ -277,6 +279,7 @@ export class ImageUpdateService {
       });
       return {
         readFailed,
+        blob: file?.blobSha ?? null,
         source: { ...stack, stackId: stack.id, stackName: stack.name, services: services ?? null },
       };
     });
@@ -298,6 +301,96 @@ export class ImageUpdateService {
     );
     report.sourceReadFailures = reads.filter(({ readFailed }) => readFailed).length;
     return report;
+  }
+
+  async pilotChoices(
+    input: WudReconciliationInput,
+    checkout: number | null,
+    signal: AbortSignal,
+    promotionStackId?: string,
+  ): Promise<WudPilotPair[]> {
+    requireFreshMappingSnapshot(input.connection, this.clock.now());
+    if (Array.isArray(input.connection.observations) || !input.rulesRevision)
+      throw new ConflictError('Run reconciliation with a fresh WUD snapshot and verified checkout.');
+    if (checkout !== null && !input.rules.checkouts[checkout])
+      throw new ConflictError('This checkout changed. Select a current checkout.');
+    const reads = await this.#readReconciliationSources(input, signal, () => {
+      throw new ConflictError('Tracked Git source changed. Preview the batch again.');
+    });
+    // An unreadable stack may hide a competing claim anywhere in the workspace.
+    if (reads.some(({ source, blob }) => source.services === null || !blob))
+      throw new ConflictError(
+        'A tracked Compose source is unavailable. Sync Git before previewing the pilot.',
+      );
+    const sources = reads.map(({ source }) =>
+      source.stackId === promotionStackId ? { ...source, binding: null } : source,
+    );
+    const byId = new Map(input.stacks.map((stack, index) => [stack.id, { stack, blob: reads[index]?.blob }]));
+    const pairs: WudPilotPair[] = [];
+    evaluateWudIdentity(
+      input.connection.sourceId,
+      input.connection.observations,
+      sources,
+      input.rules,
+      this.clock.now(),
+      (stackId, watcher, project, checkouts) => {
+        const entry = byId.get(stackId);
+        if (
+          !entry?.stack.head ||
+          !entry.blob ||
+          !checkouts.length ||
+          (checkout !== null && !checkouts.includes(checkout))
+        )
+          return;
+        const { name, repositoryId, repositoryName, branch, composePath, head } = entry.stack;
+        pairs.push({
+          stackId,
+          stackName: name,
+          watcher,
+          project,
+          repositoryId,
+          repositoryName,
+          branch,
+          composePath,
+          head,
+          blob: entry.blob,
+        });
+      },
+    );
+    return pairs;
+  }
+
+  async #pilotPromotion(
+    workspaceId: string,
+    stackId: string,
+    binding: WudBinding,
+    revision: string,
+    signal: AbortSignal,
+  ) {
+    const input = await this.repo.reconciliationInput(workspaceId);
+    const saved = input?.stacks.find(({ id }) => id === stackId)?.binding;
+    if (
+      !input ||
+      !saved ||
+      saved.provenance !== 'pilot' ||
+      saved.revision !== revision ||
+      saved.sourceId !== input.connection.sourceId ||
+      !saved.sourceCurrent ||
+      saved.watcher !== binding.watcher ||
+      saved.project !== binding.project
+    )
+      throw new ConflictError('The pilot binding changed. Reload before confirming.');
+    const options = await this.pilotChoices(input, null, signal, stackId);
+    if (
+      !options.some(
+        (option) =>
+          option.stackId === stackId &&
+          option.watcher === binding.watcher &&
+          option.project === binding.project,
+      )
+    )
+      throw new ConflictError('The pilot match could not be revalidated. Review deployment identity.');
+    return { inputFingerprint: wudPilotInputFingerprint(input), now: () => this.clock.now() };
   }
 
   async reconciliationIdentity(workspaceId: string): Promise<WudIdentitySetup> {
@@ -416,7 +509,7 @@ export class ImageUpdateService {
         key,
         this.newId(),
         rules,
-        this.#reconcileRequest(input.connection),
+        this.reportJob(input.connection),
       ))
     )
       throw new ConflictError('Reconciliation inputs changed. Preview again.');
@@ -489,6 +582,7 @@ export class ImageUpdateService {
     binding: WudBinding | null,
     actorUserId: string,
     expectedRevision?: string | null,
+    pilot?: { revision: string; signal: AbortSignal },
   ) {
     await this.#requireStack(workspaceId, stackId);
     if (binding && (!WUD_IDENTIFIER.test(binding.watcher) || !WUD_IDENTIFIER.test(binding.project)))
@@ -496,6 +590,11 @@ export class ImageUpdateService {
     const connection = await this.repo.connection(workspaceId);
     if (expectedRevision !== undefined && (connection?.revision ?? null) !== expectedRevision)
       throw new ConflictError('The WUD connection changed. Reload the mapping before saving.');
+    const promotion =
+      pilot && binding
+        ? await this.#pilotPromotion(workspaceId, stackId, binding, pilot.revision, pilot.signal)
+        : undefined;
+    pilot?.signal.throwIfAborted();
     const changed = await this.repo.setBinding(
       workspaceId,
       stackId,
@@ -503,7 +602,8 @@ export class ImageUpdateService {
       this.newId(),
       connection?.revision ?? null,
       this.clock.now(),
-      connection ? this.#reconcileRequest(connection) : undefined,
+      connection ? this.reportJob(connection) : undefined,
+      pilot ? { revision: pilot.revision, promotion } : undefined,
     );
     if (changed) await this.#auditBinding(workspaceId, stackId, actorUserId, binding !== null);
   }
@@ -593,7 +693,7 @@ export class ImageUpdateService {
             { watcher, project },
             this.newId(),
             this.clock.now(),
-            this.#reconcileRequest(connection),
+            this.reportJob(connection),
           );
           return { stackId, status: saved ? 'saved' : 'changed' };
         } catch {
@@ -707,7 +807,11 @@ export class ImageUpdateService {
     const sourceStatus = file ? parsedStatus : 'unavailable';
     const now = this.clock.now();
     const activeBinding =
-      identityConsistent && connection && binding?.sourceCurrent && binding.sourceId === connection.sourceId
+      identityConsistent &&
+      connection &&
+      binding?.sourceCurrent &&
+      binding.provenance !== 'pilot' &&
+      binding.sourceId === connection.sourceId
         ? binding
         : null;
     const images = file?.images
@@ -720,6 +824,7 @@ export class ImageUpdateService {
       sourceStatus,
       images,
       bindingHeld: !!binding && !activeBinding,
+      ...(binding?.provenance === 'pilot' && binding.revision ? { pilotRevision: binding.revision } : {}),
       bindingRevision: activeBinding?.revision ?? null,
     };
   }
@@ -733,7 +838,7 @@ export class ImageUpdateService {
         stack.composePath,
       );
       if (file.locked || file.content === null) return null;
-      return { images: inspectStackImages(file.content), commitSha: file.commitSha };
+      return { images: inspectStackImages(file.content), commitSha: file.commitSha, blobSha: file.blobSha };
     } catch (error) {
       if (!isAppError(error) || (error.status !== 404 && error.status !== 409)) throw error;
       return null;
@@ -778,7 +883,7 @@ export class ImageUpdateService {
     );
   }
 
-  #reconcileRequest(connection: Pick<WudConnection, 'workspaceId' | 'revision'>) {
+  reportJob(connection: Pick<WudConnection, 'workspaceId' | 'revision'>) {
     const { workspaceId, revision } = connection;
     return this.workerEnabled
       ? this.jobs.prepare(
@@ -800,13 +905,6 @@ export class ImageUpdateService {
   #dedupeKey({ workspaceId, revision }: Pick<WudConnection, 'workspaceId' | 'revision'>): string {
     return `${WUD_REFRESH_JOB}:${workspaceId}:${revision}`;
   }
-}
-
-function isStaleSnapshot(connection: WudConnection | null, now: Date) {
-  return (
-    connection?.lastError !== null ||
-    now.getTime() - connection.lastSuccessAt.getTime() >= 2 * REFRESH_INTERVAL_MS
-  );
 }
 
 function requireFreshMappingSnapshot(

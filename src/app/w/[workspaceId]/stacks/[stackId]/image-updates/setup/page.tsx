@@ -62,6 +62,7 @@ export default async function ImageUpdateSetupPage({
             binding={mapping.binding}
             bindingHeld={mapping.bindingHeld}
             connectionRevision={mapping.connectionRevision}
+            pilotRevision={mapping.pilotRevision}
           />
         ) : (
           <div className="stack">

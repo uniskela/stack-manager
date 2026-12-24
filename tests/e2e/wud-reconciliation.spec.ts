@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from '@playwright/test';
@@ -352,4 +353,261 @@ test('previews and saves shared identity, then recovers from an edit in another 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     page.viewportSize()!.width,
   );
+});
+
+function seedPilotCheckout(directory: string, workspaceId: string) {
+  const repositoryId = randomUUID();
+  const credentialId = randomUUID();
+  const revision = randomUUID();
+  const sourceId = randomUUID();
+  const clonePath = path.join('repos', repositoryId);
+  const cloneDir = path.join(directory, clonePath);
+  const watcher = 'pilot-host-'.padEnd(128, 'w');
+  const root = '/synthetic/pilot';
+  const stacks = [
+    {
+      id: randomUUID(),
+      name: 'Pilot app',
+      slug: 'pilot-app',
+      root: '',
+      compose: 'compose.yaml',
+      image: 'nginx',
+    },
+    {
+      id: randomUUID(),
+      name: 'Pilot cache',
+      slug: 'pilot-cache',
+      root: 'cache',
+      compose: 'cache/compose.yaml',
+      image: 'redis',
+    },
+  ];
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: cloneDir,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      encoding: 'utf8',
+    }).trim();
+  mkdirSync(path.join(cloneDir, 'cache'), { recursive: true });
+  git('init', '-q', '-b', 'main');
+  for (const stack of stacks) {
+    writeFileSync(path.join(cloneDir, stack.compose), `services:\n  app:\n    image: ${stack.image}:1.1\n`);
+  }
+  git('add', '.');
+  git('-c', 'user.name=Browser fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Fixture');
+  const head = git('rev-parse', 'HEAD');
+  const now = Date.now();
+  const observations = stacks.map((stack) => ({
+    watcher,
+    project: stack.slug,
+    service: 'app',
+    repository: `index.docker.io/library/${stack.image}`,
+    installedTag: '1.1',
+    installedDigest: null,
+    checkedAt: null,
+    available: true,
+    failed: false,
+    candidateTag: '1.2',
+    digestOnly: false,
+    identity: { composePath: `${root}/${stack.compose}` },
+  }));
+  const db = new DatabaseSync(path.join(directory, 'stack-manager.sqlite'));
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare(
+      `
+      INSERT INTO provider_credentials (
+        id, workspace_id, kind, provider_type, label, secret_ciphertext, secret_nonce, secret_key_version,
+        secret_hint, secret_meta, created_at, updated_at
+      ) VALUES (?, ?, 'image_update', 'wud', 'Browser fixture', 'fixture', 'fixture', 1, 'fixture', '{}', ?, ?)
+    `,
+    ).run(credentialId, workspaceId, now, now);
+    db.prepare(
+      `
+      INSERT INTO git_repository_connections (
+        id, workspace_id, name, git_provider_type, remote_url, default_branch, local_clone_path,
+        sync_status, head_sha, auto_fetch_enabled, created_at, updated_at
+      ) VALUES (?, ?, 'Pilot fixtures', 'gitea', 'https://git.example.test/stacks', 'main', ?, 'ready', ?, 0, ?, ?)
+    `,
+    ).run(repositoryId, workspaceId, clonePath, head, now, now);
+    const insertStack = db.prepare(`
+      INSERT INTO stacks (id, workspace_id, repository_id, name, slug, root_path, compose_path, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const stack of stacks) {
+      insertStack.run(
+        stack.id,
+        workspaceId,
+        repositoryId,
+        stack.name,
+        stack.slug,
+        stack.root,
+        stack.compose,
+        now,
+        now,
+      );
+    }
+    db.prepare(
+      `
+      INSERT INTO wud_connections (
+        workspace_id, revision, source_id, source_url, snapshot_id, base_url, credential_id, observations,
+        observation_intake, last_success_at, last_attempt_at
+      ) VALUES (?, ?, ?, 'https://wud.example.test', ?, 'https://wud.example.test', ?, ?, ?, ?, ?)
+    `,
+    ).run(
+      workspaceId,
+      revision,
+      sourceId,
+      randomUUID(),
+      credentialId,
+      JSON.stringify(observations),
+      JSON.stringify({ revision, readAt: now, partial: [] }),
+      now,
+      now,
+    );
+    db.prepare(
+      `
+      INSERT INTO wud_reconciliation_state (workspace_id, source_id, rules_revision, rules)
+      VALUES (?, ?, ?, ?)
+    `,
+    ).run(
+      workspaceId,
+      sourceId,
+      randomUUID(),
+      JSON.stringify({
+        checkouts: [{ watcher, root, repositoryId, branch: 'main' }],
+        destinations: [],
+        clusters: [],
+      }),
+    );
+  } finally {
+    db.close();
+  }
+  return stacks;
+}
+
+test('reviews a Compose pilot, confirms one match and refreshes a stale rollback list', async ({ page }) => {
+  test.setTimeout(60_000);
+  const marker = process.env.E2E_WUD_FIXTURE_DIR;
+  if (!marker) throw new Error('Missing the disposable WUD browser test database marker.');
+  await page.goto('/');
+  const headers = { Origin: new URL(page.url()).origin };
+  const created = await page.request.post('/api/workspaces', {
+    headers,
+    data: { name: `WUD pilot ${randomUUID()}` },
+  });
+  expect(created.status()).toBe(201);
+  const {
+    workspace: { id },
+  } = await created.json();
+  const directory = readFileSync(path.join(marker, 'database-directory'), 'utf8').trim();
+  const [app, cache] = seedPilotCheckout(directory, id);
+  const workspace = `/w/${id}/stacks`;
+  const pilotEndpoint = `/api/workspaces/${id}/image-updates/reconciliation/pilot`;
+  await page.goto(`${workspace}/image-updates`);
+  await page.getByText('Compose mapping pilot', { exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Prepare pilot batch' }).press('Enter');
+  const checkout = page.getByLabel('Verified shared checkout');
+  await expect(checkout).toHaveValue('0');
+  await expect(checkout).toBeFocused();
+  await page.getByRole('button', { name: 'Preview pilot batch' }).press('Enter');
+  await expect(page.getByText(/2 new Compose matches available/)).toBeFocused();
+  const candidates = page.getByRole('list', { name: 'Previewed Compose matches' });
+  const receipt = page.getByLabel('Reviewed verification receipt');
+  const verified = page.getByRole('checkbox', { name: /The receipt covers exactly/ });
+  const approve = page.getByRole('button', { name: /Approve.*pilot match/ });
+  await expect(approve).toBeDisabled();
+  await page.getByText('Copy candidates for independent review', { exact: true }).click();
+  const manifest = JSON.parse(await page.getByLabel('Candidates and match IDs').inputValue());
+  const expiry = page.getByText('Approval applies to this batch once and expires at').locator('time');
+  await expect(expiry).toHaveAttribute('datetime', manifest.expiresAt);
+  await expect(expiry).toHaveText(/\d/);
+  const [firstId, secondId] = manifest.choices.map(({ pairId }: { pairId: string }) => pairId);
+  const reference = randomUUID();
+  await receipt.fill(JSON.stringify({ reference, pairIds: ['f'.repeat(64)] }));
+  await expect(verified).toBeDisabled();
+  await receipt.fill(JSON.stringify({ reference, pairIds: [firstId] }));
+  await expect(candidates.getByText('Included in reviewed receipt')).toHaveCount(1);
+  await expect(page.getByText('Receipt covers 1 of 2 previewed matches.')).toBeVisible();
+  await verified.check();
+  await receipt.fill(JSON.stringify({ reference, pairIds: [firstId, secondId] }));
+  await expect(candidates.getByText('Included in reviewed receipt')).toHaveCount(2);
+  await expect(verified).not.toBeChecked();
+  await expect(approve).toBeDisabled();
+  await expectAccessible(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    page.viewportSize()!.width,
+  );
+  await verified.check();
+  const approval = page.waitForRequest(
+    (request) => request.url().endsWith(pilotEndpoint) && request.method() === 'POST',
+  );
+  await approve.click();
+  expect((await approval).postDataJSON()).toEqual({
+    action: 'approve',
+    id: manifest.id,
+    verification: { reference, pairIds: [firstId, secondId] },
+    verified: true,
+  });
+  const pending = page.getByRole('list', { name: 'Pilot matches awaiting confirmation' });
+  await expect(pending.getByRole('link')).toHaveCount(2, { timeout: 15_000 });
+  const applied = await (await page.request.get(pilotEndpoint)).json();
+  const appRevision = applied.batch.choices.find(
+    (choice: { stackId: string }) => choice.stackId === app!.id,
+  ).confirmRevision;
+  const cacheRevision = applied.batch.choices.find(
+    (choice: { stackId: string }) => choice.stackId === cache!.id,
+  ).confirmRevision;
+  expect(appRevision).toBeTruthy();
+  expect(cacheRevision).toBeTruthy();
+
+  const appTab = await page.context().newPage();
+  try {
+    const appLink = pending.getByRole('link', { name: app!.name });
+    await expect(appLink).toHaveAttribute('href', `${workspace}/${app!.id}/image-updates/setup#wud-mapping`);
+    await appTab.goto(`${workspace}/${app!.id}/image-updates`);
+    await expect(
+      appTab.getByText('Confirm this pilot match before using it for image updates.'),
+    ).toBeVisible();
+    await expect(appTab.getByRole('button', { name: /stage/i })).toHaveCount(0);
+    await appTab.goto(`${workspace}/${app!.id}/image-updates/setup#wud-mapping`);
+    // A long watcher name must not widen the page and push the confirmation out of reach on a phone.
+    expect(await appTab.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      appTab.viewportSize()!.width,
+    );
+    await appTab.getByText('Review pilot match', { exact: true }).click();
+    await expectAccessible(appTab);
+
+    const review = page.getByRole('button', { name: 'Review rollback' });
+    await review.press('Enter');
+    await expect(page.getByText(/Remove the unchanged pilot matches/)).toBeFocused();
+    await page.getByRole('button', { name: 'Cancel rollback' }).press('Enter');
+    await expect(review).toBeFocused();
+    await review.press('Enter');
+    const confirmation = appTab.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/stacks/${app!.id}/image-updates`) && response.request().method() === 'PUT',
+    );
+    await appTab.getByRole('button', { name: 'Confirm pilot match' }).click();
+    expect((await confirmation).ok()).toBe(true);
+    const matches = page.getByRole('region', { name: 'WUD matches', exact: true });
+    const rollbackButton = page.getByRole('button', { name: 'Confirm rollback' });
+    const staleRequest = page.waitForRequest(
+      (request) => request.url().endsWith(pilotEndpoint) && request.method() === 'POST',
+    );
+    await rollbackButton.click();
+    expect((await staleRequest).postDataJSON().expectedRevisions).toEqual(
+      expect.arrayContaining([appRevision, cacheRevision]),
+    );
+    await expect(matches.getByRole('alert')).toContainText('The rollback list changed.');
+    await expect(rollbackButton).toHaveCount(0);
+    await expect(pending.getByRole('link')).toHaveCount(1);
+    await expect(pending.getByRole('link', { name: cache!.name })).toBeVisible();
+    await review.click();
+    await rollbackButton.click();
+    await expect(page.getByText(/Pilot batch rolled back\./)).toContainText('1 removed · 1 preserved');
+  } finally {
+    await appTab.close();
+  }
+  await expect(page.getByRole('button', { name: 'Prepare pilot batch' })).toBeVisible();
 });

@@ -69,6 +69,7 @@ export default async function StackImageUpdatesPage({
             binding={binding}
             bindingHeld={bindingHeld}
             connectionRevision={view.connectionRevision}
+            pilotRevision={view.pilotRevision}
           />
         </Section>
       ) : null}

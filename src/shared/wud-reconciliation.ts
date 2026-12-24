@@ -65,7 +65,8 @@ export type WudMatchReason =
   | 'target_missing'
   | 'source_unavailable'
   | 'no_match'
-  | 'suppressed';
+  | 'suppressed'
+  | 'pilot_confirmation';
 
 export interface WudTargetSummary {
   kind: WudOrchestrator;
