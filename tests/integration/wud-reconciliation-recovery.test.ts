@@ -924,6 +924,38 @@ describe('Bounded Compose pilot', () => {
     }
   });
 
+  it('sends a pilot match to rollback when the WUD connection was replaced after it was applied', async () => {
+    const { h, actor, wiki, workspaceId, preview, approve, drain, connection, wudPilot } =
+      await arrangePilot();
+    const { imageUpdates } = h.container;
+    const { id, choices } = await preview();
+    expect(choices.every(({ commit }) => /^[a-f0-9]{12}$/.test(commit))).toBe(true);
+    await approve(id, [wiki.id]);
+    await drain();
+    const { pilotRevision } = await imageUpdates.stack(workspaceId, wiki.id);
+    const replaced = await imageUpdates.configure(
+      workspaceId,
+      {
+        baseUrl: 'https://wud.example.test',
+        token,
+        expectedRevision: connection.revision,
+        replaceSource: true,
+      },
+      actor.user.id,
+    );
+    await expect(
+      imageUpdates.setBinding(workspaceId, wiki.id, wikiTarget, actor.user.id, replaced.revision, {
+        revision: pilotRevision!,
+        signal: pilotSignal(),
+      }),
+    ).rejects.toThrow('roll back the pilot');
+    expect(await wudPilot.rollback(workspaceId, id, [pilotRevision!], actor.user.id)).toMatchObject({
+      removed: 1,
+      preserved: 0,
+    });
+    expect((await imageUpdates.stack(workspaceId, wiki.id)).binding).toBeNull();
+  });
+
   it('rejects confirmation if the snapshot expires during reading', async () => {
     const { h, actor, wiki, workspaceId, preview, approve, drain, connection } = await arrangePilot();
     const { imageUpdates } = h.container;

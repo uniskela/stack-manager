@@ -26,18 +26,30 @@ function ExpiryTime({ iso }: Readonly<{ iso: string }>) {
   );
 }
 
-function parseVerification(raw: string, preview: WudPilotPreview): WudPilotVerification | null {
+type ReceiptCheck = { verification: WudPilotVerification } | { problem: string };
+
+const receiptFormat =
+  'Use exactly this format: {"reference":"<UUID>","pairIds":["<match ID>"]}, with no repeated IDs.';
+
+function checkReceipt(raw: string, preview: WudPilotPreview): ReceiptCheck {
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 2) return null;
+    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 2)
+      return { problem: receiptFormat };
     const { reference, pairIds } = parsed as Partial<WudPilotVerification>;
     if (typeof reference !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(reference))
-      return null;
-    if (!Array.isArray(pairIds) || !pairIds.length || new Set(pairIds).size !== pairIds.length) return null;
+      return { problem: receiptFormat };
+    if (!Array.isArray(pairIds) || !pairIds.length || new Set(pairIds).size !== pairIds.length)
+      return { problem: receiptFormat };
     const choices = new Set(preview.choices.map(({ pairId }) => pairId));
-    return pairIds.every((id) => choices.has(id)) ? { reference, pairIds } : null;
+    return pairIds.every((id) => choices.has(id))
+      ? { verification: { reference, pairIds } }
+      : {
+          problem:
+            'Some match IDs aren’t in this preview. WUD or Git may have changed. Ask the reviewer for a receipt for this preview.',
+        };
   } catch {
-    return null;
+    return { problem: receiptFormat };
   }
 }
 
@@ -46,14 +58,15 @@ export function WudPilotPanel({
   endpoint,
   connected,
   workerEnabled,
-  initialBatch = null,
+  initialBatch,
   onChange,
 }: Readonly<{
   workspaceId: string;
   endpoint: string;
   connected: boolean;
   workerEnabled: boolean;
-  initialBatch?: WudPilotView | null;
+  /** Read on the server, so the panel never has to guess whether a batch is active. */
+  initialBatch: WudPilotView | null;
   onChange?: () => void;
 }>) {
   const scopeId = useId();
@@ -75,31 +88,52 @@ export function WudPilotPanel({
   const checkout = useRef<HTMLSelectElement>(null);
   const previewStatus = useRef<HTMLOutputElement>(null);
   const rollbackWarning = useRef<HTMLParagraphElement>(null);
+  const stopButton = useRef<HTMLButtonElement>(null);
   const reviewRollbackButton = useRef<HTMLButtonElement>(null);
   const returnToReview = useRef(false);
   const [activity, setActivity] = useState('');
   const [error, setError] = useState('');
+  const [statusUnknown, setStatusUnknown] = useState(false);
   const busy = !!activity;
-  const verification = preview && receipt.trim() ? parseVerification(receipt, preview) : null;
+  const receiptCheck = preview && receipt.trim() ? checkReceipt(receipt, preview) : null;
+  const verification = receiptCheck && 'verification' in receiptCheck ? receiptCheck.verification : null;
   const reviewedCount = verification?.pairIds.length ?? 0;
   const awaitingConfirmation = batch?.choices.filter(({ confirmRevision }) => confirmRevision) ?? [];
   const canPrepare =
-    connected && workerEnabled && batch?.status !== 'pending' && !awaitingConfirmation.length;
+    connected &&
+    workerEnabled &&
+    !statusUnknown &&
+    batch?.status !== 'pending' &&
+    !awaitingConfirmation.length;
+  const summaryStatus =
+    batch?.status === 'pending'
+      ? ' · queued'
+      : awaitingConfirmation.length
+        ? ` · ${awaitingConfirmation.length} to confirm`
+        : '';
 
   useEffect(() => {
-    if (!open || busy) return;
+    const pending = batch?.status === 'pending';
+    if ((!open && !pending) || busy) return;
     let stale = false;
     let timer: number | undefined;
     async function refresh() {
+      let delay = pending ? 1_500 : 0;
       try {
         const next = await api<{ batch: WudPilotView | null }>(endpoint + '/pilot');
         if (stale) return;
+        setStatusUnknown(false);
+        // Stop is about to disappear; keep keyboard users in the panel.
+        if (next.batch?.status !== 'pending' && document.activeElement === stopButton.current)
+          status.current?.focus();
         setBatch(next.batch);
-        if (batch?.status === 'pending' && next.batch?.status === 'applied') onChange?.();
+        if (pending && next.batch?.status === 'applied') onChange?.();
       } catch {
-        if (!stale) setError('Could not check the pilot. Refresh and try again.');
+        if (stale) return;
+        setStatusUnknown(true);
+        delay = 5_000;
       }
-      if (!stale && batch?.status === 'pending') timer = window.setTimeout(() => void refresh(), 1500);
+      if (delay) timer = window.setTimeout(() => void refresh(), delay);
     }
     void refresh();
     return () => {
@@ -140,8 +174,9 @@ export function WudPilotPanel({
         clearPreview();
         setSetup(null);
         setRollbackReview(null);
-        status.current?.focus();
       }
+      // The control that started this was disabled while it ran, which drops focus.
+      status.current?.focus();
       setError(cause instanceof ApiError ? cause.message : 'Could not complete the pilot action.');
     } finally {
       setActivity('');
@@ -190,26 +225,37 @@ export function WudPilotPanel({
         ? { action, id: rollbackReview.id, expectedRevisions: rollbackReview.expectedRevisions }
         : { action, id: batch.id };
     void run(action, async () => {
-      setBatch(await api<WudPilotView>(endpoint + '/pilot', { method: 'POST', body }));
+      const next = await api<WudPilotView>(endpoint + '/pilot', { method: 'POST', body });
+      setBatch(next);
       setRollbackReview(null);
+      if (action === 'stop' && next.status === 'applied')
+        setError('The batch was already applied. Use Review rollback to undo it.');
       status.current?.focus();
       onChange?.();
     });
   }
 
   return (
-    <details className="wud-reconciliation-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Compose mapping pilot</summary>
+    <details
+      className="wud-reconciliation-details wud-pilot"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>Compose mapping pilot{summaryStatus}</summary>
       <div className="stack">
         <output ref={status} tabIndex={-1}>
           {batch?.status === 'applied' && !awaitingConfirmation.length
             ? 'No pilot matches awaiting confirmation.'
-            : batch
-              ? statusText[batch.status]
-              : 'Report-only reconciliation.'}
+            : batch?.status === 'applied' && !connected
+              ? 'WUD is disconnected, so these matches can’t be confirmed. Reconnecting creates a new connection identity. Roll them back, then start a fresh batch after reconnecting.'
+              : batch
+                ? statusText[batch.status]
+                : 'Report-only reconciliation.'}
           {batch?.status === 'rolled_back' &&
             ` ${batch.removed} removed · ${batch.preserved} preserved or already absent.`}
         </output>
+        {statusUnknown && (
+          <p role="status">Could not check the pilot status. Showing the last known state and retrying…</p>
+        )}
         <FormError message={error} />
         {open && batch?.status === 'pending' && (
           <>
@@ -224,7 +270,7 @@ export function WudPilotPanel({
               This approval expires at <ExpiryTime iso={batch.expiresAt} />.
             </p>
             <div className="actions">
-              <Button disabled={busy} onClick={() => manage('stop')}>
+              <Button ref={stopButton} disabled={busy} onClick={() => manage('stop')}>
                 Stop pilot
               </Button>
             </div>
@@ -331,6 +377,7 @@ export function WudPilotPanel({
                   void run('load', async () => {
                     const identity = await api<WudIdentitySetup>(endpoint + '/identity');
                     if (!identity.checkouts.length) {
+                      status.current?.focus();
                       setError('Add a verified shared checkout in deployment identity setup first.');
                       return;
                     }
@@ -356,11 +403,20 @@ export function WudPilotPanel({
               <>
                 <ul className="list" aria-label="Previewed Compose matches">
                   {preview.choices.map(
-                    ({ pairId, stackName, watcher, project, repositoryName, branch, composePath }) => (
+                    ({
+                      pairId,
+                      stackName,
+                      watcher,
+                      project,
+                      repositoryName,
+                      branch,
+                      composePath,
+                      commit,
+                    }) => (
                       <li key={pairId}>
                         <strong>{stackName}</strong> · {watcher} · {project}
                         <br />
-                        {repositoryName} · {branch} · {composePath}
+                        {repositoryName} · {branch} · {composePath} · commit <code>{commit}</code>
                         {verification?.pairIds.includes(pairId) && <p>Included in reviewed receipt</p>}
                       </li>
                     ),
@@ -377,7 +433,7 @@ export function WudPilotPanel({
                   <label htmlFor={receiptId}>Reviewed verification receipt</label>
                   <textarea
                     id={receiptId}
-                    aria-describedby={receiptId + '-hint'}
+                    aria-describedby={`${receiptId}-hint ${receiptId}-check`}
                     value={receipt}
                     disabled={busy}
                     maxLength={3000}
@@ -389,16 +445,16 @@ export function WudPilotPanel({
                     }}
                   />
                   <p className="hint" id={receiptId + '-hint'}>
-                    Paste the reviewer’s JSON receipt with a UUID reference and only the verified match IDs in
-                    <code> pairIds</code>.
+                    The reviewer returns <code>{'{"reference":"<UUID>","pairIds":["<match ID>"]}'}</code> with
+                    a UUID for their own evidence record and only the match IDs they verified. Stack Manager
+                    checks that the IDs belong to this preview. It can’t check who reviewed them or their
+                    evidence.
                   </p>
-                  {receipt.trim() && (
-                    <output>
-                      {verification
-                        ? `Receipt covers ${reviewedCount} of ${preview.choices.length} previewed matches.`
-                        : 'Enter a valid receipt for this preview with a unique list of match IDs.'}
-                    </output>
-                  )}
+                  <output id={receiptId + '-check'}>
+                    {verification
+                      ? `Receipt covers ${reviewedCount} of ${preview.choices.length} previewed matches.`
+                      : receiptCheck && 'problem' in receiptCheck && receiptCheck.problem}
+                  </output>
                 </div>
                 <label className="check-row">
                   <input
@@ -409,8 +465,14 @@ export function WudPilotPanel({
                   />
                   <span>The receipt covers exactly the deployments independently verified against Git.</span>
                 </label>
+                <p>
+                  Nothing is saved until you approve. Approval links only the matches in the receipt to WUD.
+                  It doesn’t change Git or deployments, and each match still needs your confirmation before it
+                  can suggest updates.
+                </p>
                 <p className="muted">
-                  Approval applies to this batch once and expires at <ExpiryTime iso={preview.expiresAt} />.
+                  Approval applies to this batch once and expires at <ExpiryTime iso={preview.expiresAt} />. A
+                  WUD refresh or Git change ends this preview sooner.
                 </p>
                 <div className="actions">
                   <Button

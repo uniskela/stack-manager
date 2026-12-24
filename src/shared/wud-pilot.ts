@@ -18,7 +18,7 @@ export interface WudPilotVerification {
 export interface WudPilotPreview {
   id: string;
   expiresAt: string;
-  choices: Array<WudPilotChoice & { pairId: string }>;
+  choices: Array<WudPilotChoice & { pairId: string; commit: string }>;
   omitted: number;
 }
 

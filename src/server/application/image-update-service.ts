@@ -369,12 +369,15 @@ export class ImageUpdateService {
   ) {
     const input = await this.repo.reconciliationInput(workspaceId);
     const saved = input?.stacks.find(({ id }) => id === stackId)?.binding;
+    if (input && saved?.provenance === 'pilot' && saved.sourceId !== input.connection.sourceId)
+      throw new ConflictError(
+        'The WUD connection changed since this pilot ran. Unlink this match or roll back the pilot.',
+      );
     if (
       !input ||
       !saved ||
       saved.provenance !== 'pilot' ||
       saved.revision !== revision ||
-      saved.sourceId !== input.connection.sourceId ||
       !saved.sourceCurrent ||
       saved.watcher !== binding.watcher ||
       saved.project !== binding.project

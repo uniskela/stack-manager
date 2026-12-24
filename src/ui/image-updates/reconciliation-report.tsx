@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import type { WudMatchReason, WudReconciliationView, WudStackDecision } from '@/shared/wud-reconciliation';
+import type { WudPilotView } from '@/shared/wud-pilot';
 import { api, ApiError } from '@/ui/api';
 import { FormError } from '@/ui/form';
 import { Button } from '@/ui/primitives/button';
@@ -42,10 +43,12 @@ const statusText: Record<WudReconciliationView['status'], string> = {
 export function WudReconciliationReport({
   workspaceId,
   initial,
+  initialPilot,
   workerEnabled,
 }: Readonly<{
   workspaceId: string;
   initial: WudReconciliationView;
+  initialPilot: WudPilotView | null;
   workerEnabled: boolean;
 }>) {
   const endpoint = `/api/workspaces/${workspaceId}/image-updates/reconciliation`;
@@ -140,6 +143,7 @@ export function WudReconciliationReport({
       <WudPilotPanel
         workspaceId={workspaceId}
         endpoint={endpoint}
+        initialBatch={initialPilot}
         connected={view.status !== 'disconnected'}
         workerEnabled={workerEnabled}
         onChange={refreshReport}

@@ -526,6 +526,10 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
   const reference = randomUUID();
   await receipt.fill(JSON.stringify({ reference, pairIds: ['f'.repeat(64)] }));
   await expect(verified).toBeDisabled();
+  await expect(page.getByText(/Some match IDs aren’t in this preview/)).toBeVisible();
+  await receipt.fill('{}');
+  await expect(page.getByText(/^Use exactly this format/)).toBeVisible();
+  await expect(page.getByText(/^Nothing is saved until you approve/)).toBeVisible();
   await receipt.fill(JSON.stringify({ reference, pairIds: [firstId] }));
   await expect(candidates.getByText('Included in reviewed receipt')).toHaveCount(1);
   await expect(page.getByText('Receipt covers 1 of 2 previewed matches.')).toBeVisible();
@@ -561,6 +565,17 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
   expect(appRevision).toBeTruthy();
   expect(cacheRevision).toBeTruthy();
 
+  // A failed status check must not present an active batch as report-only.
+  await page.route('**' + pilotEndpoint, (route) => route.abort());
+  await page.reload();
+  await page.getByText('Compose mapping pilot · 2 to confirm', { exact: true }).press('Enter');
+  await expect(page.getByText(/Could not check the pilot status/)).toBeVisible();
+  await expect(pending.getByRole('link')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Review rollback' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Prepare pilot batch' })).toHaveCount(0);
+  await page.unroute('**' + pilotEndpoint);
+  await expect(page.getByText(/Could not check the pilot status/)).toHaveCount(0, { timeout: 15_000 });
+
   const appTab = await page.context().newPage();
   try {
     const appLink = pending.getByRole('link', { name: app!.name });
@@ -590,6 +605,9 @@ test('reviews a Compose pilot, confirms one match and refreshes a stale rollback
     );
     await appTab.getByRole('button', { name: 'Confirm pilot match' }).click();
     expect((await confirmation).ok()).toBe(true);
+    await expect(appTab.getByText('Edit WUD match', { exact: true })).toBeVisible();
+    await expect(appTab.getByText(/^Pilot match confirmed\./)).toBeFocused();
+    await expect(appTab.getByRole('button', { name: 'Save WUD match' })).toBeHidden();
     const matches = page.getByRole('region', { name: 'WUD matches', exact: true });
     const rollbackButton = page.getByRole('button', { name: 'Confirm rollback' });
     const staleRequest = page.waitForRequest(

@@ -415,6 +415,16 @@ details.wud-reconciliation-details summary {
   cursor: pointer;
 }
 
+.wud-pilot .list > li {
+  padding: var(--space-3) var(--space-4);
+}
+
+.wud-pilot .list p,
+.wud-pilot .hint code {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .wud-saved-match,
 .wud-reconciliation-details li,
 .wud-reconciliation-details .check-row span {

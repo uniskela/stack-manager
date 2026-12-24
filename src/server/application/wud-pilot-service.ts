@@ -123,6 +123,7 @@ export class WudPilotService {
         choices: pairs.map((pair) => ({
           ...choice(pair),
           pairId: pairId(fingerprint, draft.checkout, pair),
+          commit: pair.head.slice(0, 12),
         })),
         omitted: choices.length - pairs.length,
       };

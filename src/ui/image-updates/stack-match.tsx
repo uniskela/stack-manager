@@ -1,4 +1,7 @@
+'use client';
+
 import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import type { WudBinding } from '@/shared/image-updates';
 import { WudBindingForm } from './forms';
 import { WudMappingDiscovery } from './mapping-discovery';
@@ -18,6 +21,13 @@ export function StackWudMatch({
   pilotRevision?: string;
   connectionRevision: string | null;
 }>) {
+  const [result, setResult] = useState<string | null>(null);
+  const output = useRef<HTMLOutputElement>(null);
+
+  useEffect(() => {
+    if (result) output.current?.focus();
+  }, [result]);
+
   return (
     <div className="stack">
       {binding ? (
@@ -49,7 +59,10 @@ export function StackWudMatch({
           before saving this match again.
         </p>
       ) : null}
-      <details className="narrow wud-match-details">
+      <output ref={output} tabIndex={-1}>
+        {result}
+      </output>
+      <details key={pilotRevision ? 'pilot' : 'saved'} className="narrow wud-match-details">
         <summary>
           {pilotRevision ? 'Review pilot match' : binding ? 'Edit WUD match' : 'Enter WUD details manually'}
         </summary>
@@ -60,6 +73,7 @@ export function StackWudMatch({
           binding={binding}
           connectionRevision={connectionRevision}
           pilotRevision={pilotRevision}
+          onResult={setResult}
         />
       </details>
     </div>

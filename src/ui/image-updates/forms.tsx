@@ -199,22 +199,24 @@ export function WudBindingForm({
   binding,
   connectionRevision,
   pilotRevision,
+  onResult,
 }: Readonly<{
   workspaceId: string;
   stackId: string;
   binding: WudBinding | null;
   connectionRevision: string | null;
   pilotRevision?: string;
+  /** The form remounts when the match changes, so its parent keeps the outcome. */
+  onResult: (message: string | null) => void;
 }>) {
   const [watcher, setWatcher] = useState(binding?.watcher ?? '');
   const [project, setProject] = useState(binding?.project ?? '');
-  const [message, setMessage] = useState<string | null>(null);
   const { busy, error, run } = useImageUpdateAction();
   const endpoint = `/api/workspaces/${workspaceId}/stacks/${stackId}/image-updates`;
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    setMessage(null);
+    onResult(null);
     void run(async () => {
       await api(endpoint, {
         method: 'PUT',
@@ -225,7 +227,9 @@ export function WudBindingForm({
           expectedPilotRevision: pilotRevision,
         },
       });
-      setMessage('Stack mapping saved.');
+      onResult(
+        pilotRevision ? 'Pilot match confirmed. WUD can now suggest updates.' : 'Stack mapping saved.',
+      );
     });
   }
 
@@ -259,7 +263,7 @@ export function WudBindingForm({
           <Button
             disabled={busy}
             onClick={() => {
-              setMessage(null);
+              onResult(null);
               void run(async () => {
                 await api(endpoint, {
                   method: 'DELETE',
@@ -267,7 +271,7 @@ export function WudBindingForm({
                 });
                 setWatcher('');
                 setProject('');
-                setMessage('Stack mapping removed.');
+                onResult('Stack mapping removed.');
               });
             }}
           >
@@ -275,11 +279,6 @@ export function WudBindingForm({
           </Button>
         ) : null}
       </div>
-      {message ? (
-        <p>
-          <output>{message}</output>
-        </p>
-      ) : null}
       <FormError message={error} />
     </form>
   );

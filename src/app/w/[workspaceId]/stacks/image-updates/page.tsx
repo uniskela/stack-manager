@@ -31,12 +31,16 @@ export default async function WorkspaceImageUpdatesPage({
     { connection, refreshing },
     { inventory, allStacks, needsSetup, counts, observationReport },
     reconciliation,
+    pilot,
   ] = await Promise.all([
     imageUpdates.settings(workspaceId),
     imageUpdates.queue(workspaceId),
     imageUpdates.reconciliation(workspaceId),
+    wudPilot.status(workspaceId),
   ]);
-  const disconnectedPilot = connection ? null : await wudPilot.status(workspaceId);
+  const recoverablePilot =
+    !connection &&
+    (pilot?.status === 'pending' || pilot?.choices.some(({ confirmRevision }) => confirmRevision));
   const base = `/w/${workspaceId}`;
   const selected = (await searchParams).view;
   const view = selected === 'all' || selected === 'setup' ? selected : 'available';
@@ -77,20 +81,23 @@ export default async function WorkspaceImageUpdatesPage({
       )}
       {connection ? (
         <Section id="wud-matches" title="WUD matches">
-          <WudReconciliationReport
-            workspaceId={workspaceId}
-            initial={reconciliation}
-            workerEnabled={config.workerEnabled}
-          />
-          <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
+          <div className="stack">
+            <WudReconciliationReport
+              workspaceId={workspaceId}
+              initial={reconciliation}
+              initialPilot={pilot}
+              workerEnabled={config.workerEnabled}
+            />
+            <WudMappingDiscovery workspaceId={workspaceId} labelledBy="wud-matches" />
+          </div>
         </Section>
       ) : null}
-      {disconnectedPilot && (
+      {recoverablePilot && (
         <Section id="wud-pilot" title="WUD mapping recovery">
           <WudPilotPanel
             workspaceId={workspaceId}
             endpoint={`/api/workspaces/${workspaceId}/image-updates/reconciliation`}
-            initialBatch={disconnectedPilot}
+            initialBatch={pilot}
             connected={false}
             workerEnabled={config.workerEnabled}
           />
