@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type {
   WudIdentitySetup,
   WudRuleChange,
@@ -150,7 +150,7 @@ export function WudIdentityEditor({
               {setup.checkouts.map(({ watcher, repositoryId, branch }, index) => {
                 const repository = setup.gitScopes.find((scope) => scope.repositoryId === repositoryId);
                 return (
-                  <li className="stack" key={index}>
+                  <li className="stack" key={setup.rulesRevision + ':checkout:' + index}>
                     <span>
                       Checkout {index + 1} · {watcher} · {repository?.name ?? 'Former repository'} · {branch}
                     </span>
@@ -181,7 +181,7 @@ export function WudIdentityEditor({
             </ul>
           )}
           {selection && (
-            <IdentityRuleForm
+            <RuleForm
               key={selection.kind + ':' + selection.index}
               selection={selection}
               setup={setup}
@@ -263,184 +263,231 @@ export function WudIdentityEditor({
   );
 }
 
-function IdentityRuleForm({
-  selection: { kind, index },
-  setup,
-  disabled,
-  onChange,
-  onPreview,
-  onCancel,
-}: Readonly<{
+type RuleFormProps = Readonly<{
   selection: RuleSelection;
   setup: WudIdentitySetup;
   disabled: boolean;
   onChange: () => void;
   onPreview: (change: WudRuleChange) => void;
   onCancel: () => void;
-}>) {
+}>;
+
+function RuleForm(props: RuleFormProps) {
+  return props.selection.kind === 'checkout' ? <CheckoutForm {...props} /> : <ClusterForm {...props} />;
+}
+
+function CheckoutForm(props: RuleFormProps) {
+  const {
+    selection: { index },
+    setup,
+    onPreview,
+  } = props;
   const id = useId();
-  const formHeading = useRef<HTMLLegendElement>(null);
-  useEffect(() => formHeading.current?.focus(), []);
-  const checkout = kind === 'checkout' && index !== null ? setup.checkouts[index] : undefined;
-  const cluster = kind === 'cluster' && index !== null ? setup.clusters[index] : undefined;
+  const checkout = index === null ? undefined : setup.checkouts[index];
   const watchers = [...new Set([...(checkout ? [checkout.watcher] : []), ...setup.checkoutWatchers])];
+  const scopeIndex = setup.gitScopes.findIndex(
+    ({ repositoryId, branch }) => checkout?.repositoryId === repositoryId && checkout.branch === branch,
+  );
+  const soleScope = setup.gitScopes.length === 1 ? '0' : '';
+  const defaultScope = scopeIndex >= 0 ? String(scopeIndex) : soleScope;
+
+  function submit(data: FormData) {
+    const scopeValue = data.get('gitScope');
+    const watcher = data.get('watcher');
+    const root = data.get('root');
+    if (
+      typeof scopeValue !== 'string' ||
+      scopeValue === '' ||
+      typeof watcher !== 'string' ||
+      typeof root !== 'string'
+    )
+      return;
+    const scope = setup.gitScopes[Number(scopeValue)];
+    if (!scope) return;
+    onPreview({
+      kind: 'checkout',
+      index,
+      value: { repositoryId: scope.repositoryId, branch: scope.branch, watcher, root: root.trim() },
+    });
+  }
+
+  return (
+    <IdentityRuleForm
+      {...props}
+      title="Shared Compose checkout"
+      canPreview={setup.gitScopes.length > 0}
+      onSubmit={submit}
+    >
+      <div className="field">
+        <label htmlFor={id + '-watcher'}>WUD watcher</label>
+        <select
+          id={id + '-watcher'}
+          name="watcher"
+          defaultValue={checkout?.watcher ?? (watchers.length === 1 ? watchers[0] : '')}
+          required
+        >
+          <option value="" disabled>
+            Choose a watcher
+          </option>
+          {watchers.map((watcher) => (
+            <option key={watcher}>{watcher}</option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        <label htmlFor={id + '-git'}>Tracked repository and branch</label>
+        <select id={id + '-git'} name="gitScope" defaultValue={defaultScope} required>
+          <option value="" disabled>
+            Choose a repository and branch
+          </option>
+          {setup.gitScopes.map((scope, i) => (
+            <option key={JSON.stringify([scope.repositoryId, scope.branch])} value={i}>
+              {scope.name} · {scope.branch}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        <label htmlFor={id + '-root'}>Verified checkout path</label>
+        <input
+          type="text"
+          id={id + '-root'}
+          name="root"
+          aria-describedby={id + '-root-hint'}
+          required
+          maxLength={512}
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <span className="hint" id={id + '-root-hint'}>
+          {checkout ? 'Enter the full path to replace this saved checkout. ' : ''}
+          Use the absolute folder your deployment record confirms contains this Git checkout.
+        </span>
+      </div>
+    </IdentityRuleForm>
+  );
+}
+
+function ClusterForm(props: RuleFormProps) {
+  const {
+    selection: { index },
+    setup,
+    onPreview,
+  } = props;
+  const id = useId();
+  const cluster = index === null ? undefined : setup.clusters[index];
   const usedSwarmWatchers = new Set(setup.clusters.flatMap((rule, i) => (i === index ? [] : rule.watchers)));
   const swarmWatchers = [...new Set([...(cluster?.watchers ?? []), ...setup.swarmWatchers])].filter(
     (watcher) => !usedSwarmWatchers.has(watcher),
   );
-  const scopeIndex = setup.gitScopes.findIndex(
-    ({ repositoryId, branch }) => checkout?.repositoryId === repositoryId && checkout.branch === branch,
-  );
-
   const [selectedWatchers, setSelectedWatchers] = useState(
     cluster?.watchers ?? (swarmWatchers.length === 1 ? swarmWatchers : []),
   );
   const [verifiedMembership, setVerifiedMembership] = useState(false);
+
+  function submit(data: FormData) {
+    const name = data.get('name');
+    if (typeof name !== 'string' || !verifiedMembership || !selectedWatchers.length) return;
+    onPreview({ kind: 'cluster', index, value: { name: name.trim(), watchers: selectedWatchers } });
+  }
+
+  return (
+    <IdentityRuleForm
+      {...props}
+      title="Verified Swarm cluster"
+      canPreview={selectedWatchers.length > 0}
+      onSubmit={submit}
+    >
+      <div className="field">
+        <label htmlFor={id + '-name'}>Cluster name</label>
+        <input
+          type="text"
+          id={id + '-name'}
+          name="name"
+          aria-describedby={id + '-name-hint'}
+          pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}"
+          defaultValue={cluster?.name}
+          placeholder="e.g. swarm-west"
+          required
+          maxLength={128}
+          spellCheck={false}
+        />
+        <span className="hint" id={id + '-name-hint'}>
+          Use letters, numbers, dashes, underscores or dots.
+        </span>
+      </div>
+      <fieldset className="stack">
+        <legend>Watchers in this cluster</legend>
+        {swarmWatchers.length ? (
+          swarmWatchers.map((watcher) => (
+            <label className="check-row" key={watcher}>
+              <input
+                type="checkbox"
+                name="swarmWatcher"
+                value={watcher}
+                checked={selectedWatchers.includes(watcher)}
+                onChange={({ target }) => {
+                  const checked = target.checked;
+                  setVerifiedMembership(false);
+                  setSelectedWatchers((current) =>
+                    checked ? [...current, watcher] : current.filter((item) => item !== watcher),
+                  );
+                }}
+              />
+              <span>{watcher}</span>
+            </label>
+          ))
+        ) : (
+          <p>All observed Swarm watchers already belong to a saved cluster.</p>
+        )}
+      </fieldset>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          required
+          checked={verifiedMembership}
+          onChange={(event) => setVerifiedMembership(event.target.checked)}
+        />
+        <span>I verified these watchers are in the same Swarm cluster.</span>
+      </label>
+    </IdentityRuleForm>
+  );
+}
+
+function IdentityRuleForm({
+  selection: { kind, index },
+  title,
+  canPreview,
+  disabled,
+  onChange,
+  onPreview,
+  onSubmit,
+  onCancel,
+  children,
+}: Omit<RuleFormProps, 'setup'> &
+  Readonly<{
+    title: string;
+    canPreview: boolean;
+    onSubmit: (data: FormData) => void;
+    children: ReactNode;
+  }>) {
+  const formHeading = useRef<HTMLLegendElement>(null);
+  useEffect(() => formHeading.current?.focus(), []);
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    if (kind === 'checkout') {
-      const scope = setup.gitScopes[Number(data.get('gitScope'))];
-      if (!scope) return;
-      onPreview({
-        kind,
-        index,
-        value: {
-          repositoryId: scope.repositoryId,
-          branch: scope.branch,
-          watcher: String(data.get('watcher')),
-          root: String(data.get('root')).trim(),
-        },
-      });
-    } else {
-      onPreview({
-        kind,
-        index,
-        value: { name: String(data.get('name')).trim(), watchers: selectedWatchers },
-      });
-    }
+    onSubmit(new FormData(event.currentTarget));
   }
 
   return (
     <form className="stack" onSubmit={submit} onChange={onChange}>
       <fieldset className="stack" disabled={disabled}>
         <legend ref={formHeading} tabIndex={-1}>
-          {kind === 'checkout' ? 'Shared Compose checkout' : 'Verified Swarm cluster'}
+          {title}
         </legend>
-        {kind === 'checkout' ? (
-          <>
-            <div className="field">
-              <label htmlFor={id + '-watcher'}>WUD watcher</label>
-              <select
-                id={id + '-watcher'}
-                name="watcher"
-                defaultValue={checkout?.watcher ?? (watchers.length === 1 ? watchers[0] : '')}
-                required
-              >
-                <option value="" disabled>
-                  Choose a watcher
-                </option>
-                {watchers.map((watcher) => (
-                  <option key={watcher}>{watcher}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor={id + '-git'}>Tracked repository and branch</label>
-              <select
-                id={id + '-git'}
-                name="gitScope"
-                defaultValue={scopeIndex >= 0 ? String(scopeIndex) : setup.gitScopes.length === 1 ? '0' : ''}
-                required
-              >
-                <option value="" disabled>
-                  Choose a repository and branch
-                </option>
-                {setup.gitScopes.map((scope, i) => (
-                  <option key={JSON.stringify([scope.repositoryId, scope.branch])} value={i}>
-                    {scope.name} · {scope.branch}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor={id + '-root'}>Verified checkout path</label>
-              <input
-                type="text"
-                id={id + '-root'}
-                name="root"
-                aria-describedby={id + '-root-hint'}
-                required
-                maxLength={512}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <span className="hint" id={id + '-root-hint'}>
-                {checkout ? 'Enter the full path to replace this saved checkout. ' : ''}
-                Use the absolute folder your deployment record confirms contains this Git checkout.
-              </span>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="field">
-              <label htmlFor={id + '-name'}>Cluster name</label>
-              <input
-                type="text"
-                id={id + '-name'}
-                name="name"
-                aria-describedby={id + '-name-hint'}
-                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}"
-                defaultValue={cluster?.name}
-                placeholder="e.g. swarm-west"
-                required
-                maxLength={128}
-                spellCheck={false}
-              />
-              <span className="hint" id={id + '-name-hint'}>
-                Use letters, numbers, dashes, underscores or dots.
-              </span>
-            </div>
-            <div role="group" aria-label="Watchers in this cluster" className="stack">
-              {swarmWatchers.length ? (
-                swarmWatchers.map((watcher) => (
-                  <label className="check-row" key={watcher}>
-                    <input
-                      type="checkbox"
-                      name="swarmWatcher"
-                      value={watcher}
-                      checked={selectedWatchers.includes(watcher)}
-                      onChange={({ target }) => {
-                        const checked = target.checked;
-                        setVerifiedMembership(false);
-                        setSelectedWatchers((current) =>
-                          checked ? [...current, watcher] : current.filter((item) => item !== watcher),
-                        );
-                      }}
-                    />
-                    <span>{watcher}</span>
-                  </label>
-                ))
-              ) : (
-                <p>All observed Swarm watchers already belong to a saved cluster.</p>
-              )}
-            </div>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                required
-                checked={verifiedMembership}
-                onChange={(event) => setVerifiedMembership(event.target.checked)}
-              />
-              I verified these watchers are in the same Swarm cluster.
-            </label>
-          </>
-        )}
+        {children}
         <div className="actions">
-          <Button
-            type="submit"
-            disabled={kind === 'checkout' ? !setup.gitScopes.length : !selectedWatchers.length}
-          >
+          <Button type="submit" disabled={!canPreview}>
             Preview changes
           </Button>
           {index !== null && (

@@ -63,8 +63,8 @@ const bindingView = (binding: WudBinding | null) =>
 export class ImageUpdateService {
   #timer: ReturnType<typeof setInterval> | null = null;
   #scan: Promise<void> | null = null;
-  #rulePreviews = new Set<string>();
-  #previewReceipts = new Map<
+  readonly #rulePreviews = new Set<string>();
+  readonly #previewReceipts = new Map<
     string,
     { workspaceId: string; actorUserId: string; fingerprint: string; expiresAt: number }
   >();
@@ -404,8 +404,7 @@ export class ImageUpdateService {
     const key = wudReconciliationKey(input);
     const receipt = this.#previewReceipts.get(previewId);
     if (
-      !receipt ||
-      receipt.workspaceId !== workspaceId ||
+      receipt?.workspaceId !== workspaceId ||
       receipt.actorUserId !== actorUserId ||
       receipt.expiresAt <= this.clock.now().getTime() ||
       receipt.fingerprint !== wudRulePreviewFingerprint(key, rules)

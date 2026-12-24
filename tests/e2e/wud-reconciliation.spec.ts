@@ -265,9 +265,11 @@ test('previews and saves shared identity, then recovers from an edit in another 
   await page.getByRole('button', { name: 'Set up deployment identity' }).click();
   await page.getByRole('button', { name: 'Add Swarm cluster' }).click();
   const swarm = page.getByRole('group', { name: 'Verified Swarm cluster' });
+  const membership = swarm.getByRole('group', { name: 'Watchers in this cluster' });
   await swarm.getByLabel('Cluster name').fill('fixture-cluster');
-  await swarm.getByRole('checkbox', { name: 'swarm-node-a' }).check();
-  await swarm.getByRole('checkbox', { name: longWatcher }).check();
+  await membership.getByRole('checkbox', { name: 'swarm-node-a' }).check();
+  await membership.getByRole('checkbox', { name: longWatcher }).check();
+  await expectAccessible(page);
   expect(await swarm.evaluate((node) => node.scrollWidth)).toBeLessThanOrEqual(
     await swarm.evaluate((node) => node.clientWidth),
   );

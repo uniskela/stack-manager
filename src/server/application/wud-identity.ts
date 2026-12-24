@@ -124,7 +124,11 @@ export function observedWudIdentityWatchers(snapshot: StoredWudSnapshot) {
     if (entry.kind === 'swarm') swarm.add(entry.watcher);
     else if (entry.composePath && !entry.badPath) checkouts.add(entry.watcher);
   }
-  return { checkoutWatchers: [...checkouts].sort(), swarmWatchers: [...swarm].sort() };
+  const compareWatchers = (left: string, right: string) => left.localeCompare(right, 'en');
+  return {
+    checkoutWatchers: [...checkouts].sort(compareWatchers),
+    swarmWatchers: [...swarm].sort(compareWatchers),
+  };
 }
 
 function scopeKey(kind: WudOrchestrator, watcher: string, project: string, cluster?: string) {
