@@ -1,3 +1,9 @@
+import type {
+  PortainerAuthoritySource,
+  PortainerGitEvidence,
+  PortainerIdentityView,
+} from './portainer-identity';
+
 export type WudOrchestrator = 'compose' | 'swarm';
 
 export interface WudSourceScope {
@@ -7,7 +13,13 @@ export interface WudSourceScope {
 }
 
 export interface WudReconciliationRules {
-  destinations: (WudSourceScope & { watcher: string; kind: WudOrchestrator; project: string })[];
+  destinations: (WudSourceScope & {
+    watcher: string;
+    kind: WudOrchestrator;
+    project: string;
+    authority?: PortainerAuthoritySource;
+    gitEvidence?: PortainerGitEvidence;
+  })[];
   checkouts: { repositoryId: string; branch: string; watcher: string; root: string }[];
   clusters: { name: string; watchers: string[] }[];
 }
@@ -76,6 +88,8 @@ export interface WudTargetSummary {
   matchedServices: number;
   reportedUpdates: number;
   evidence: 'destination' | 'checkout' | 'service_images';
+  authority?: PortainerAuthoritySource;
+  gitEvidence?: PortainerGitEvidence;
 }
 
 export interface WudReconciliationReport {
@@ -98,4 +112,5 @@ export interface WudReconciliationView {
   status: 'disconnected' | 'waiting' | 'pending' | 'current' | 'stale' | 'failed';
   report: WudReconciliationReport | null;
   readError: 'auth' | 'unavailable' | null;
+  portainer?: PortainerIdentityView;
 }

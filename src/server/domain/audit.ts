@@ -1,6 +1,9 @@
 export type AuditAction =
   | 'wud.connection_saved'
   | 'wud.connection_removed'
+  | 'wud.portainer_connection_saved'
+  | 'wud.portainer_connection_removed'
+  | 'wud.portainer_identity_refreshed'
   | 'wud.stack_binding_updated'
   | 'wud.reconciliation_rules_saved'
   | 'wud.pilot_approved'

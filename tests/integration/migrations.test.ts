@@ -43,6 +43,7 @@ describe('migrations', () => {
       'workspaces',
       'wud_connections',
       'wud_pilot_batches',
+      'wud_portainer_connections',
       'wud_reconciliation_state',
       'wud_stack_bindings',
       'wud_suppressed_stacks',

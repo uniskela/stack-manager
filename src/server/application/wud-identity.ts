@@ -1,3 +1,4 @@
+import type { PortainerAuthoritySource, PortainerGitEvidence } from '@/shared/portainer-identity';
 import type {
   WudOrchestrator,
   WudReconciliationReport,
@@ -224,13 +225,20 @@ function targetClaims(
   scope: WudSourceScope;
   kind: 'destination' | 'checkout';
   checkout?: number;
+  authority?: PortainerAuthoritySource;
+  gitEvidence?: PortainerGitEvidence;
 }[] {
   const destinations = rules.destinations
     .filter(
       (rule) =>
         rule.kind === target.kind && rule.project === target.project && target.watchers.has(rule.watcher),
     )
-    .map((scope) => ({ scope, kind: 'destination' as const }));
+    .map(({ authority, gitEvidence, ...scope }) => ({
+      scope,
+      kind: 'destination' as const,
+      ...(authority ? { authority } : {}),
+      ...(gitEvidence ? { gitEvidence } : {}),
+    }));
   const [path] = target.paths;
   if (target.paths.size !== 1 || !path || target.badPath) return destinations;
   const checkouts = rules.checkouts.flatMap((rule, checkout) => {
@@ -253,7 +261,10 @@ function candidates(source: WudIdentitySource, index: Map<string, Target[]>, rul
   }
   return Array.from(counts, ([target, matchedServices]): Edge => {
     const claims = targetClaims(target, rules);
-    const matching = claims.find(({ scope }) => isSameSource(scope, source));
+    // Prefer manual rules over derived authority when both agree on the exact same Git source.
+    const matching =
+      claims.find(({ scope, authority }) => !authority && isSameSource(scope, source)) ??
+      claims.find(({ scope }) => isSameSource(scope, source));
     const firstClaim = claims[0];
     const consistent =
       firstClaim &&
@@ -280,6 +291,8 @@ function candidates(source: WudIdentitySource, index: Map<string, Target[]>, rul
         matchedServices,
         reportedUpdates: target.reportedUpdates,
         evidence: matching?.kind ?? 'service_images',
+        ...(matching?.authority ? { authority: matching.authority } : {}),
+        ...(matching?.gitEvidence ? { gitEvidence: matching.gitEvidence } : {}),
       },
     };
   }).sort(

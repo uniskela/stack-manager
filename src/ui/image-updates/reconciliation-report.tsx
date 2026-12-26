@@ -8,6 +8,7 @@ import { api, ApiError } from '@/ui/api';
 import { FormError } from '@/ui/form';
 import { Button } from '@/ui/primitives/button';
 
+import { PortainerIdentityPanel } from './portainer-identity';
 import { WudPilotPanel } from './wud-pilot';
 import { WudIdentityEditor } from './identity-setup';
 import { WudDecision, wudDecisionStatus } from './reconciliation-decision';
@@ -139,6 +140,13 @@ export function WudReconciliationReport({
         {view.readError === 'unavailable' ? ' Check the WUD connection.' : null}
       </output>
       <FormError message={error} />
+      {view.status !== 'disconnected' && (
+        <PortainerIdentityPanel
+          workspaceId={workspaceId}
+          initial={view.portainer}
+          onRefreshed={refreshReport}
+        />
+      )}
       {view.status !== 'disconnected' && <WudIdentityEditor endpoint={endpoint} onSaved={refreshReport} />}
       <WudPilotPanel
         workspaceId={workspaceId}

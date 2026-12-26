@@ -5,7 +5,13 @@ import {
   isImageTag,
   type WudObservation,
 } from '@/shared/image-updates';
-import type { WudIdentityLabels, WudIntakeIssue, WudSnapshot, WudSnapshotRow } from '@/shared/wud-snapshot';
+import {
+  isDockerContainerId,
+  type WudIdentityLabels,
+  type WudIntakeIssue,
+  type WudSnapshot,
+  type WudSnapshotRow,
+} from '@/shared/wud-snapshot';
 import { isWudCheckoutPath } from '@/shared/wud-reconciliation';
 import { AppError, ValidationError } from '@/server/domain/errors';
 import { safeChangelogUrl } from '@/server/providers/changelog/reader';
@@ -17,6 +23,7 @@ export const WUD_TOKEN = /^[\x21-\x7e]{1,4096}$/;
 
 const identifier = z.string().regex(WUD_IDENTIFIER);
 const rowSchema = z.object({
+  id: z.unknown().optional(),
   watcher: z.unknown().optional(),
   labels: z.unknown().optional(),
   image: z.unknown().optional(),
@@ -29,6 +36,7 @@ const labelFields = z.object({
   'com.docker.stack.namespace': z.unknown().optional(),
   'com.docker.swarm.service.name': z.unknown().optional(),
   'com.docker.swarm.service.id': z.unknown().optional(),
+  'com.docker.swarm.node.id': z.unknown().optional(),
   'com.docker.compose.project.config_files': z.unknown().optional(),
 });
 const imageSchema = z.object({
@@ -93,8 +101,24 @@ function swarmLabels(labels?: z.infer<typeof labelFields>): WudIdentityLabels {
   return { swarmIncomplete: true as const, ...(namespace ? { swarmNamespace: namespace } : {}) };
 }
 
-function observationLabels(raw: unknown) {
+function buildIdentityLabels(fields: {
+  containerId?: string;
+  composePath?: string;
+  composePathInvalid: boolean;
+  swarm: WudIdentityLabels;
+  swarmNodeId?: string;
+}): WudIdentityLabels | undefined {
+  const identity: WudIdentityLabels = { ...fields.swarm };
+  if (fields.containerId) identity.containerId = fields.containerId;
+  if (fields.composePath) identity.composePath = fields.composePath;
+  if (fields.swarmNodeId) identity.swarmNodeId = fields.swarmNodeId;
+  if (fields.composePathInvalid) identity.composePathInvalid = true;
+  return Object.keys(identity).length > 0 ? identity : undefined;
+}
+
+function observationLabels(raw: unknown, rawId: unknown) {
   const labels = labelFields.safeParse(raw).data;
+  const containerId = typeof rawId === 'string' && isDockerContainerId(rawId) ? rawId : undefined;
   const rawProject = labels?.['com.docker.compose.project'];
   const rawService = labels?.['com.docker.compose.service'];
   const project = identifier.safeParse(rawProject).data;
@@ -103,18 +127,12 @@ function observationLabels(raw: unknown) {
   const composePath = typeof rawPath === 'string' && isWudCheckoutPath(rawPath) ? rawPath : undefined;
   const composePathInvalid = rawPath != null && !composePath;
   const swarm = swarmLabels(labels);
+  const swarmNodeId = identifier.safeParse(labels?.['com.docker.swarm.node.id']).data;
   const missingCompose = rawProject == null || rawService == null;
   return {
     compose: project && service ? { project, service } : undefined,
     swarm: swarm.swarm,
-    identity:
-      composePath || swarm.swarm || swarm.swarmIncomplete || composePathInvalid
-        ? {
-            composePath,
-            ...swarm,
-            ...(composePathInvalid ? { composePathInvalid: true as const } : {}),
-          }
-        : undefined,
+    identity: buildIdentityLabels({ containerId, composePath, composePathInvalid, swarm, swarmNodeId }),
     composeIssue: missingCompose
       ? ('missing_compose_identity' as const)
       : ('invalid_compose_identity' as const),
@@ -124,7 +142,7 @@ function observationLabels(raw: unknown) {
 function normalizeObservation(entry: unknown): WudSnapshotRow {
   const raw = rowSchema.safeParse(entry);
   if (!raw.success) return { issues: ['invalid_row'], available: null, digestOnly: false };
-  const { compose, swarm, identity, composeIssue } = observationLabels(raw.data.labels);
+  const { compose, swarm, identity, composeIssue } = observationLabels(raw.data.labels, raw.data.id);
   const watcher = identifier.safeParse(raw.data.watcher).data;
   const image = normalizeImage(raw.data.image);
   const update = updateSchema.safeParse(entry).data;

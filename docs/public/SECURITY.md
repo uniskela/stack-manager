@@ -99,6 +99,30 @@ Assume: operator places stack-manager on a trusted homelab network behind auth a
 
 If a Portainer token with excess privileges is configured, the **application** must still refuse to expose destructive actions. Compromised tokens remain a Portainer-side risk — document rotation steps.
 
+### Portainer workspace identity (report-only)
+
+When an operator configures the optional workspace-level Portainer identity provider in **Settings → WUD**,
+Stack Manager stores the API token encrypted at rest in `provider_credentials` (`kind: 'image_update'`,
+`provider_type: 'portainer-identity'`) with a fixed masked hint (`••••`) and decrypts it only server-side via
+`CredentialService.withPlaintext`. All outbound calls use `readHttps` (HTTPS only, DNS-pinned SSRF checks,
+private-network opt-in via `STACK_MANAGER_ALLOW_PRIVATE_NETWORKS=true`, redirect refusal, and strict response
+size/count/batch limits) and send `GET` requests only (`/api/stacks` plus filtered
+`/api/endpoints/{id}/docker/containers/json`, `/info`, and `/nodes`).
+
+Portainer API tokens inherit the permissions of the generating Portainer user account and have no standalone
+read-only token scope:
+
+- **Portainer Business Edition:** use a dedicated **Read-only user** or **Helpdesk** account.
+- **Portainer Community Edition:** no granular read-only RBAC role exists, and a **Standard User** token can
+  still modify resources in environments that account can access; scope its environments narrowly or treat an
+  **Administrator** token as privileged.
+
+Derived claims are stored separately from manual reconciliation rules, carry explicit provenance and freshness
+metadata, invalidate fail-closed when the connection, WUD snapshot, Git scope or TTL expires, and participate
+only in report-only reconciliation (never live mapping writes or pilot batches). If a Portainer token is
+suspected compromised, revoke it in Portainer, rotate the replacement in **Settings → WUD**, and review
+Portainer's audit/activity logs.
+
 ## Outbound deployment webhooks
 
 Deployment bindings store the entire webhook URL and optional bearer token in the existing encrypted

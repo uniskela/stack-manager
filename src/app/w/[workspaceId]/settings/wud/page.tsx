@@ -1,6 +1,7 @@
 import { requireWorkspace } from '@/app/_lib/session';
 import type { Metadata } from 'next';
 import { WudConnectionForm, WudRefresh } from '@/ui/image-updates/forms';
+import { PortainerIdentityForm } from '@/ui/image-updates/portainer-identity';
 import { Section } from '@/ui/primitives/section';
 
 export const metadata: Metadata = { title: 'WUD settings' };
@@ -10,7 +11,10 @@ export default async function WudSettingsPage({
 }: Readonly<{ params: Promise<{ workspaceId: string }> }>) {
   const { workspaceId, container } = await requireWorkspace(params);
   const { imageUpdates, config } = container;
-  const { connection, refreshing } = await imageUpdates.settings(workspaceId);
+  const [{ connection, refreshing }, portainer] = await Promise.all([
+    imageUpdates.settings(workspaceId),
+    imageUpdates.portainerStatus(workspaceId),
+  ]);
   return (
     <div className="narrow stack">
       <Section
@@ -30,6 +34,17 @@ export default async function WudSettingsPage({
           />
         </Section>
       ) : null}
+      <Section
+        id="portainer-identity"
+        title="Portainer workspace identity (report-only)"
+        description="Corroborate Git stack provenance from Portainer for WUD reconciliation reports."
+      >
+        <PortainerIdentityForm
+          workspaceId={workspaceId}
+          initial={portainer}
+          wudConnected={connection !== null}
+        />
+      </Section>
     </div>
   );
 }
