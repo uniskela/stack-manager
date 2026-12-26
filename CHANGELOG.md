@@ -10,6 +10,19 @@ check for null before processing HTTP codes and distinguish local rejection from
 Accepted results retain numeric HTTP statuses. No released deployment provider is affected because
 #54 is the first implementation; this note documents compatibility for integrations based on the plan.
 
+## [0.12.0](https://github.com/uniskela/stack-manager/compare/v0.11.0...v0.12.0) (2026-12-26)
+
+
+### Features
+
+* add bounded Compose mapping pilot for WUD ([#111](https://github.com/uniskela/stack-manager/issues/111)) ([de34d68](https://github.com/uniskela/stack-manager/commit/de34d6888c6044f7df5a46b327e2d25b13724188))
+* add read-only Portainer workspace deployment identity for WUD ([#113](https://github.com/uniskela/stack-manager/issues/113)) ([2872807](https://github.com/uniskela/stack-manager/commit/287280754bbb700757d53cbc0fc2d8d8f6ee72d3))
+
+
+### Documentation
+
+* expand backup, restore and upgrade guidance ([#110](https://github.com/uniskela/stack-manager/issues/110)) ([271fa7c](https://github.com/uniskela/stack-manager/commit/271fa7c175f150a6f0a04099c7500583ce6cac18))
+
 ## [0.11.0](https://github.com/uniskela/stack-manager/compare/v0.10.1...v0.11.0) (2026-12-24)
 
 
