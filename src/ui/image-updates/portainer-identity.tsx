@@ -152,7 +152,7 @@ export function PortainerIdentityForm({
         />
         <div className="actions">
           <Button type="submit" variant="primary" loading={busy}>
-            Test and save Portainer
+            Save Portainer connection
           </Button>
           {initial.connection && wudConnected ? (
             <Button
