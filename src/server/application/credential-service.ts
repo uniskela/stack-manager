@@ -34,7 +34,10 @@ export const credentialAad = (workspaceId: string, credentialId: string) =>
 
 function requireUserManagedCredential(kind: CredentialKind): void {
   if (kind === 'image_update') {
-    throw new ConflictError('Manage the WUD token in Settings → WUD.', 'credential_managed_by_integration');
+    throw new ConflictError(
+      'Manage WUD and Portainer identity tokens in Settings → WUD.',
+      'credential_managed_by_integration',
+    );
   }
 }
 

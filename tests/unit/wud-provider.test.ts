@@ -75,6 +75,59 @@ describe('WUD response handling', () => {
     ]);
   });
 
+  it('retains validated 64-hex containerId and swarmNodeId while discarding malformed values', () => {
+    const validId = 'a'.repeat(64);
+    const swarmId = 'b'.repeat(64);
+    const snapshot = normalizeWudSnapshot([
+      {
+        ...sample,
+        id: validId,
+        labels: {
+          ...sample.labels,
+          'com.docker.compose.project.config_files': '/data/compose/10/compose.yaml',
+        },
+      },
+      {
+        ...sample,
+        id: swarmId,
+        labels: {
+          'com.docker.stack.namespace': 'auth',
+          'com.docker.swarm.service.name': 'auth_server',
+          'com.docker.swarm.service.id': 'svc123',
+          'com.docker.swarm.node.id': 'node-manager-1',
+        },
+      },
+      {
+        ...sample,
+        id: 'NOT-A-VALID-64-CHAR-HEX-ID',
+        labels: {
+          ...sample.labels,
+          'com.docker.swarm.node.id': 'bad node id with spaces',
+        },
+      },
+    ]);
+    expect(snapshot.rows[0]).toMatchObject({
+      observation: {
+        identity: {
+          containerId: validId,
+          composePath: '/data/compose/10/compose.yaml',
+        },
+      },
+    });
+    expect(snapshot.rows[1]).toMatchObject({
+      issues: ['missing_compose_identity'],
+      identity: {
+        containerId: swarmId,
+        swarmNodeId: 'node-manager-1',
+        swarm: { namespace: 'auth', serviceName: 'auth_server', serviceId: 'svc123' },
+      },
+    });
+    expect(snapshot.rows[2]).toMatchObject({
+      observation: { project: 'wiki' },
+    });
+    expect('observation' in snapshot.rows[2]! && snapshot.rows[2].observation.identity).toBeUndefined();
+  });
+
   it('rejects a single object in place of a snapshot', () => {
     expect(() => normalizeWudSnapshot(sample)).toThrow('invalid');
   });

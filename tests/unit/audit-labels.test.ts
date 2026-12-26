@@ -7,6 +7,9 @@ import type { AuditAction } from '@/server/domain/audit';
 const ALL_ACTIONS: Record<AuditAction, true> = {
   'wud.connection_saved': true,
   'wud.connection_removed': true,
+  'wud.portainer_connection_saved': true,
+  'wud.portainer_connection_removed': true,
+  'wud.portainer_identity_refreshed': true,
   'wud.stack_binding_updated': true,
   'wud.reconciliation_rules_saved': true,
   'wud.pilot_approved': true,

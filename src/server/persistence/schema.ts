@@ -1,6 +1,7 @@
 import type { WudPilotPair } from '@/server/application/wud-pilot-ports';
 import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import type { PortainerDerivedAuthority } from '@/shared/portainer-identity';
 import type { WudObservation } from '@/shared/image-updates';
 import type { WudPartialObservation } from '@/shared/wud-snapshot';
 import type {
@@ -328,6 +329,22 @@ export const wudSuppressedStacks = sqliteTable('wud_suppressed_stacks', {
   workspaceId: text('workspace_id')
     .notNull()
     .references(() => workspaces.id, { onDelete: 'cascade' }),
+});
+
+/** Workspace-level Portainer identity connection and derived authority, stored separately from manual rules. */
+export const wudPortainerConnections = sqliteTable('wud_portainer_connections', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+  baseUrl: text('base_url').notNull(),
+  credentialId: text('credential_id')
+    .notNull()
+    .references(() => providerCredentials.id, { onDelete: 'restrict' }),
+  lastSuccessAt: ts('last_success_at'),
+  lastAttemptAt: ts('last_attempt_at'),
+  lastError: text('last_error', { enum: ['auth', 'unavailable'] }),
+  derivedAuthority: text('derived_authority', { mode: 'json' }).$type<PortainerDerivedAuthority>(),
 });
 
 /** No payloads or signing material. Delivery IDs survive restarts for replay protection. */

@@ -1,10 +1,18 @@
 import type { ImageUpdateStatus, WudBinding, WudObservation, WudServiceEvidence } from './image-updates';
 
+const DOCKER_CONTAINER_ID = /^[a-f0-9]{64}$/;
+
+export function isDockerContainerId(value: string): boolean {
+  return DOCKER_CONTAINER_ID.test(value);
+}
+
 export interface WudIdentityLabels {
+  containerId?: string;
   composePath?: string;
   composePathInvalid?: true;
   swarm?: { namespace: string; serviceName: string; serviceId?: string };
   swarmNamespace?: string;
+  swarmNodeId?: string;
   swarmIncomplete?: true;
 }
 

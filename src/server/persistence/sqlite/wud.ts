@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, lte, ne, or } from 'drizzle-orm';
 import type { WudBinding } from '@/shared/image-updates';
 import type { WudPilotChoice, WudPilotView } from '@/shared/wud-pilot';
 import type { WudSnapshot } from '@/shared/wud-snapshot';
@@ -6,8 +6,10 @@ import {
   wudPilotInputFingerprint,
   wudReconciliationKey,
   type NewWudConnection,
+  type NewWudPortainerConnection,
   type WudConnection,
   type WudMappingSource,
+  type WudPortainerConnection,
   type WudReconciliationInput,
   type WudRepository,
   type WudStackBinding,
@@ -26,6 +28,7 @@ import {
   stacks,
   wudConnections,
   wudPilotBatches,
+  wudPortainerConnections,
   wudReconciliationState,
   wudStackBindings,
   wudSuppressedStacks,
@@ -38,6 +41,8 @@ const pilotChanged = () =>
   new ConflictError('Pilot inputs changed. Review a fresh preview.', 'wud_pilot_changed');
 
 const changed = () => new ConflictError('The WUD connection changed. Reload and try again.');
+
+const portainerChanged = () => new ConflictError('The Portainer connection changed. Reload and try again.');
 
 function snapshotColumns(snapshot: WudSnapshot, revision: string, at: Date) {
   const observations = [];
@@ -637,12 +642,112 @@ export class SqliteWudRepository implements WudRepository {
     );
   }
 
+  #portainerConnection(db: Pick<SqliteDb, 'select'>, workspaceId: string): WudPortainerConnection | null {
+    return (
+      db
+        .select()
+        .from(wudPortainerConnections)
+        .where(eq(wudPortainerConnections.workspaceId, workspaceId))
+        .get() ?? null
+    );
+  }
+
+  async portainerConnection(workspaceId: string): Promise<WudPortainerConnection | null> {
+    return this.#portainerConnection(this.db, workspaceId);
+  }
+
+  async savePortainerConnection(
+    connection: NewWudPortainerConnection,
+    credential: CredentialRecord,
+    expectedRevision: string | null,
+    reconcile?: EnqueueJobInput,
+  ): Promise<void> {
+    this.db.transaction(
+      (tx) => {
+        const current = this.#portainerConnection(tx, connection.workspaceId);
+        if ((current?.revision ?? null) !== expectedRevision) throw portainerChanged();
+        tx.insert(providerCredentials).values(credential).run();
+        const record = { ...connection, derivedAuthority: null };
+        if (!current) {
+          tx.insert(wudPortainerConnections).values(record).run();
+        } else {
+          tx.update(wudPortainerConnections)
+            .set(record)
+            .where(eq(wudPortainerConnections.workspaceId, current.workspaceId))
+            .run();
+          tx.delete(providerCredentials).where(eq(providerCredentials.id, current.credentialId)).run();
+        }
+        if (reconcile) this.enqueue(tx, reconcile);
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
+  async removePortainerConnection(
+    workspaceId: string,
+    expectedRevision: string,
+    reconcile?: EnqueueJobInput,
+  ): Promise<void> {
+    this.db.transaction(
+      (tx) => {
+        const current = this.#portainerConnection(tx, workspaceId);
+        if (current?.revision !== expectedRevision) throw portainerChanged();
+        tx.delete(wudPortainerConnections).where(eq(wudPortainerConnections.workspaceId, workspaceId)).run();
+        tx.delete(providerCredentials).where(eq(providerCredentials.id, current.credentialId)).run();
+        if (reconcile) this.enqueue(tx, reconcile);
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
+  async recordPortainerRefresh(
+    workspaceId: string,
+    revision: string,
+    at: Date,
+    result: Parameters<WudRepository['recordPortainerRefresh']>[3],
+  ): Promise<boolean> {
+    return this.db.transaction(
+      (tx) => {
+        const updated = tx
+          .update(wudPortainerConnections)
+          .set(
+            'derivedAuthority' in result
+              ? {
+                  derivedAuthority: result.derivedAuthority,
+                  lastSuccessAt: at,
+                  lastAttemptAt: at,
+                  lastError: null,
+                }
+              : {
+                  lastAttemptAt: at,
+                  lastError: result.error,
+                },
+          )
+          .where(
+            and(
+              eq(wudPortainerConnections.workspaceId, workspaceId),
+              eq(wudPortainerConnections.revision, revision),
+              or(
+                isNull(wudPortainerConnections.lastAttemptAt),
+                lte(wudPortainerConnections.lastAttemptAt, at),
+              ),
+            ),
+          )
+          .run();
+        if (updated.changes && result.reconcile) this.enqueue(tx, result.reconcile);
+        return updated.changes === 1;
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
   #scopedStacks(db: Pick<SqliteDb, 'select'>, workspaceId: string): WudReconciliationInput['stacks'] {
     return db
       .select({
         stack: stacks,
         branch: gitRepositoryConnections.defaultBranch,
         repositoryName: gitRepositoryConnections.name,
+        remoteUrl: gitRepositoryConnections.remoteUrl,
         head: gitRepositoryConnections.headSha,
         binding: wudStackBindings,
         suppressed: wudSuppressedStacks.stackId,
@@ -654,7 +759,7 @@ export class SqliteWudRepository implements WudRepository {
       .where(eq(stacks.workspaceId, workspaceId))
       .orderBy(asc(stacks.id))
       .all()
-      .map(({ stack, branch, repositoryName, head, binding, suppressed }) => {
+      .map(({ stack, branch, repositoryName, remoteUrl, head, binding, suppressed }) => {
         let current: WudStackBinding | null = null;
         if (binding) {
           const { sourceScope, ...values } = binding;
@@ -672,7 +777,15 @@ export class SqliteWudRepository implements WudRepository {
               scope.composePath === stack.composePath,
           };
         }
-        return { ...stack, branch, repositoryName, head, binding: current, suppressed: suppressed !== null };
+        return {
+          ...stack,
+          branch,
+          repositoryName,
+          remoteUrl,
+          head,
+          binding: current,
+          suppressed: suppressed !== null,
+        };
       });
   }
 
@@ -687,6 +800,7 @@ export class SqliteWudRepository implements WudRepository {
     const current = state?.sourceId === connection.sourceId ? state : null;
     return {
       connection,
+      portainer: this.#portainerConnection(db, workspaceId),
       rules: current?.rules ?? emptyWudRules,
       rulesRevision: current?.rulesRevision ?? null,
       report: current?.report ?? null,

@@ -48,6 +48,10 @@ import { createDefaultGitProviderRegistry, type GitProviderRegistry } from '@/se
 import { GitSourceReader } from '@/server/providers/git/source-reader';
 import { GitHistoryReader } from '@/server/providers/git/history-reader';
 import { GiteaImageUpdatePulls } from '@/server/providers/git/gitea-image-update-pulls';
+import {
+  PortainerIdentityClient,
+  type PortainerIdentityReader,
+} from '@/server/providers/portainer/identity-client';
 import { WudClient } from '@/server/providers/wud/client';
 import { ChangelogReader } from '@/server/providers/changelog/reader';
 import type { Resolver } from '@/server/security/network-policy';
@@ -96,6 +100,7 @@ export interface ContainerOverrides {
   workerOptions?: JobWorkerOptions;
   migrationsFolder?: string;
   wudClient?: Pick<WudClient, 'read'>;
+  portainerIdentityClient?: PortainerIdentityReader;
   changelog?: Pick<ChangelogReader, 'check'>;
   imageUpdatePulls?: Pick<GiteaImageUpdatePulls, 'list' | 'create' | 'get' | 'close'>;
 }
@@ -150,7 +155,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
           ? gitProviders.has(type)
           : (kind === 'deployment' &&
               deploymentProviders.has(type as 'portainer-webhook' | 'generic-webhook')) ||
-            (kind === 'image_update' && type === 'wud'),
+            (kind === 'image_update' && (type === 'wud' || type === 'portainer-identity')),
       async (type, secret) => {
         const provider = deploymentProviders.get(type as 'portainer-webhook' | 'generic-webhook');
         if (!provider) throw new ValidationError('Unsupported deployment provider.');
@@ -216,6 +221,11 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
       credentials,
       overrides.wudClient ??
         new WudClient({ allowPrivateNetworks: config.allowPrivateNetworks, resolver: overrides.resolver }),
+      overrides.portainerIdentityClient ??
+        new PortainerIdentityClient({
+          allowPrivateNetworks: config.allowPrivateNetworks,
+          resolver: overrides.resolver,
+        }),
       jobs,
       audit,
       clock,

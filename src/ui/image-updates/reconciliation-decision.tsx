@@ -26,6 +26,17 @@ export const wudDecisionStatus = {
   suppressed: 'Unlinked',
 };
 
+function targetProvenance(target: WudStackDecision['targets'][number]) {
+  if (target.authority === 'portainer_workspace') {
+    return target.gitEvidence === 'deployed_scope_record'
+      ? ' · Portainer workspace authority (deployed record, report-only)'
+      : ' · Portainer workspace authority (configured record, report-only)';
+  }
+  if (target.evidence === 'checkout') return ' · Manual checkout rule';
+  if (target.evidence === 'destination') return ' · Manual destination rule';
+  return '';
+}
+
 export function WudDecision({ decision }: Readonly<{ decision: WudStackDecision }>) {
   const { reason, status, targets, targetCount } = decision;
   return (
@@ -37,6 +48,7 @@ export function WudDecision({ decision }: Readonly<{ decision: WudStackDecision 
             <li key={JSON.stringify([target.kind, target.cluster, target.watcher, target.project])}>
               {target.kind === 'swarm' ? 'Swarm (report only)' : 'Compose'} · {target.project} ·{' '}
               {target.cluster ?? target.watcher} · {target.matchedServices} matched services
+              {targetProvenance(target)}
             </li>
           ))}
           {targetCount > targets.length && <li>{targetCount - targets.length} more candidates</li>}
