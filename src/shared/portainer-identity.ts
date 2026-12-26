@@ -17,6 +17,7 @@ export type PortainerRejectionReason =
   | 'configured_deployed_scope_conflict'
   | 'unresolved_scope_difference'
   | 'missing_or_unsupported_target'
+  | 'changed_after_capture'
   | 'inactive_or_overrides'
   | 'captured_path_conflict'
   | 'watcher_uncorroborated'
@@ -128,7 +129,11 @@ const DEFAULT_PORTS: Record<GitRemoteKey['scheme'], string> = {
 };
 
 function normalizeRemotePath(raw: string): string {
-  const trimmed = raw.replace(/^\/+|\/+$/g, '');
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw[start] === '/') start += 1;
+  while (end > start && raw[end - 1] === '/') end -= 1;
+  const trimmed = raw.slice(start, end);
   return trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
 }
 

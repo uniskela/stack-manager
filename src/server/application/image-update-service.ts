@@ -61,6 +61,7 @@ import { wudDraftRules, wudRulePreviewFingerprint } from './wud-rule-draft';
 export const WUD_REFRESH_JOB = 'wud_refresh';
 export const WUD_RECONCILE_JOB = 'wud_reconcile';
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+const PORTAINER_DERIVATION_DEADLINE_MS = 60 * 1000;
 const RULE_PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_RULE_PREVIEW_RECEIPTS = 256;
 const CREDENTIAL = { kind: 'image_update', providerType: 'wud' } as const;
@@ -255,12 +256,17 @@ export class ImageUpdateService {
       report &&
       input.reportKey === wudReconciliationKey(input) &&
       !isStaleSnapshot(input.connection, this.clock.now()) &&
-      (portainer.authorityStatus !== 'stale' || !input.portainer || input.portainer.lastError !== null)
+      (portainer.authorityStatus !== 'stale' || input.portainer?.lastError !== null)
     )
       return { status: 'current', report, readError, portainer };
     if (job?.status === 'failed' || job?.status === 'dead')
       return { status: 'failed', report, readError, portainer };
     return { status: report ? 'stale' : 'waiting', report, readError, portainer };
+  }
+
+  #portainerBudgetSignal(signal?: AbortSignal): AbortSignal {
+    const deadline = AbortSignal.timeout(PORTAINER_DERIVATION_DEADLINE_MS);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
   }
 
   async portainerStatus(workspaceId: string): Promise<PortainerIdentityView> {
@@ -318,17 +324,19 @@ export class ImageUpdateService {
       reconciliation?.portainer?.revision === connection.revision &&
       !isStaleSnapshot(reconciliation.connection, now)
     ) {
+      const budgetSignal = this.#portainerBudgetSignal(signal);
       try {
         const derivedAuthority = await derivePortainerWorkspaceIdentity({
           connectionRevision: connection.revision,
           wudSourceId: reconciliation.connection.sourceId,
           wudSnapshotId: reconciliation.connection.snapshotId,
+          wudCapturedAt: reconciliation.connection.lastSuccessAt,
           wudSnapshot: reconciliation.connection.observations,
           stacks: reconciliation.stacks,
           portainerStacks,
           dockerReader: this.portainerClient.dockerReader(baseUrl, input.token),
           now,
-          signal,
+          signal: budgetSignal,
         });
         await this.repo.recordPortainerRefresh(workspaceId, connection.revision, now, {
           derivedAuthority,
@@ -370,7 +378,7 @@ export class ImageUpdateService {
     requireFreshMappingSnapshot(input?.connection ?? null, this.clock.now());
     if (!input) throw new ConflictError('Connect WUD before refreshing Portainer identity.');
     const result = await this.#refreshPortainer(input, portainer, signal, true);
-    if (result.ok) {
+    if (result.ok && result.recorded) {
       await this.audit.record({
         action: 'wud.portainer_identity_refreshed',
         actorUserId,
@@ -393,36 +401,51 @@ export class ImageUpdateService {
     signal: AbortSignal | undefined,
     scheduleReport: boolean,
   ): Promise<
-    | { ok: true; derivedAuthority: NonNullable<WudPortainerConnection['derivedAuthority']> }
+    | {
+        ok: true;
+        recorded: boolean;
+        derivedAuthority: NonNullable<WudPortainerConnection['derivedAuthority']>;
+      }
     | { ok: false; error: 'auth' | 'unavailable' }
   > {
     const attemptedAt = this.clock.now();
+    const budgetSignal = this.#portainerBudgetSignal(signal);
     try {
       const derivedAuthority = await this.credentials.withPlaintext(
         input.connection.workspaceId,
         portainer.credentialId,
         async (token) => {
-          const portainerStacks = await this.portainerClient.readStacks(portainer.baseUrl, token, signal);
+          const portainerStacks = await this.portainerClient.readStacks(
+            portainer.baseUrl,
+            token,
+            budgetSignal,
+          );
           return derivePortainerWorkspaceIdentity({
             connectionRevision: portainer.revision,
             wudSourceId: input.connection.sourceId,
             wudSnapshotId: input.connection.snapshotId,
+            wudCapturedAt: input.connection.lastSuccessAt,
             wudSnapshot: input.connection.observations,
             stacks: input.stacks,
             portainerStacks,
             dockerReader: this.portainerClient.dockerReader(portainer.baseUrl, token),
             now: attemptedAt,
-            signal,
+            signal: budgetSignal,
           });
         },
         PORTAINER_CREDENTIAL,
       );
       signal?.throwIfAborted();
-      await this.repo.recordPortainerRefresh(input.connection.workspaceId, portainer.revision, attemptedAt, {
-        derivedAuthority,
-        reconcile: scheduleReport ? this.reportJob(input.connection) : undefined,
-      });
-      return { ok: true, derivedAuthority };
+      const recorded = await this.repo.recordPortainerRefresh(
+        input.connection.workspaceId,
+        portainer.revision,
+        attemptedAt,
+        {
+          derivedAuthority,
+          reconcile: scheduleReport ? this.reportJob(input.connection) : undefined,
+        },
+      );
+      return { ok: true, recorded, derivedAuthority };
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       const reason = isAppError(error) && error.code === 'portainer_auth_failed' ? 'auth' : 'unavailable';

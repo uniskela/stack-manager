@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   derivePortainerWorkspaceIdentity,
   evaluatePortainerAuthorityFreshness,
@@ -9,14 +9,21 @@ import {
 } from '@/server/application/portainer-identity-derivation';
 import { evaluateWudIdentity } from '@/server/application/wud-identity';
 import {
+  PORTAINER_MAX_CONTAINER_IDS,
+  PORTAINER_MAX_ENDPOINTS,
   PORTAINER_MAX_STACKS,
   PortainerIdentityClient,
   portainerBaseUrl,
   type PortainerDockerReader,
 } from '@/server/providers/portainer/identity-client';
 import { normalizeWudSnapshot } from '@/server/providers/wud/client';
+import * as httpsRead from '@/server/security/https-read';
 import { isPortainerRepoPath, parseGitRemoteKey, serializeGitRemoteKey } from '@/shared/portainer-identity';
 import { emptyWudRules } from '@/shared/wud-reconciliation';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const NOW = new Date('2026-12-26T12:00:00.000Z');
 const REPO_URL = 'https://git.example.test/ops/stacks.git';
@@ -133,6 +140,55 @@ describe('Portainer URL, remote key, and SSRF policy', () => {
     expect(isPortainerRepoPath('secrets/compose.yaml')).toBe(false);
     expect(isPortainerRepoPath('apps/.hidden/compose.yaml')).toBe(false);
     expect(isPortainerRepoPath('apps/alpha/.env')).toBe(false);
+  });
+
+  it('sends GET-only X-API-Key requests, maps 401/403/204, refuses redirects, and rejects invalid shapes', async () => {
+    const spy = vi.spyOn(httpsRead, 'readHttps');
+    const client = new PortainerIdentityClient({ allowPrivateNetworks: false });
+
+    spy.mockResolvedValueOnce({ status: 200, body: Buffer.from('[{"Id":1}]') });
+    expect(await client.readStacks('https://portainer.example.test/', 'ptr_secret')).toEqual([{ Id: 1 }]);
+    expect(spy).toHaveBeenLastCalledWith(
+      new URL('https://portainer.example.test/api/stacks'),
+      expect.objectContaining({
+        headers: { Accept: 'application/json', 'X-API-Key': 'ptr_secret' },
+      }),
+    );
+
+    spy.mockResolvedValueOnce({ status: 401, body: Buffer.alloc(0) });
+    await expect(client.readStacks('https://portainer.example.test', 'ptr_secret')).rejects.toMatchObject({
+      code: 'portainer_auth_failed',
+    });
+
+    spy.mockResolvedValueOnce({ status: 302, body: Buffer.alloc(0) });
+    await expect(client.readStacks('https://portainer.example.test', 'ptr_secret')).rejects.toMatchObject({
+      code: 'portainer_unavailable',
+    });
+
+    spy.mockResolvedValueOnce({ status: 204, body: Buffer.alloc(0) });
+    expect(await client.readStacks('https://portainer.example.test', 'ptr_secret')).toEqual([]);
+    spy.mockResolvedValueOnce({ status: 200, body: Buffer.from('{"not":"array"}') });
+    await expect(client.readStacks('https://portainer.example.test', 'ptr_secret')).rejects.toMatchObject({
+      code: 'portainer_unavailable',
+    });
+
+    const reader = client.dockerReader('https://portainer.example.test', 'ptr_secret');
+    spy.mockResolvedValueOnce({ status: 200, body: Buffer.from('[]') });
+    expect(await reader.readDockerContainers(7, [CID_1])).toEqual({ ok: true, data: [] });
+    const expectedQuery = new URLSearchParams({ all: '1', filters: JSON.stringify({ id: [CID_1] }) });
+    expect(spy).toHaveBeenLastCalledWith(
+      new URL(
+        `https://portainer.example.test/api/endpoints/7/docker/containers/json?${expectedQuery.toString()}`,
+      ),
+      expect.objectContaining({ headers: { Accept: 'application/json', 'X-API-Key': 'ptr_secret' } }),
+    );
+
+    spy.mockResolvedValueOnce({ status: 301, body: Buffer.alloc(0) });
+    expect(await reader.readDockerInfo(7)).toEqual({ ok: false, error: 'read_failed' });
+    spy.mockResolvedValueOnce({ status: 403, body: Buffer.alloc(0) });
+    expect(await reader.readDockerNodes(7)).toEqual({ ok: false, error: 'access_unavailable' });
+    spy.mockResolvedValueOnce({ status: 500, body: Buffer.alloc(0) });
+    expect(await reader.readDockerInfo(7)).toEqual({ ok: false, error: 'http_error' });
   });
 });
 
@@ -294,6 +350,7 @@ describe('Portainer workspace identity derivation', () => {
       connectionRevision: 'rev-1',
       wudSourceId: 'wud-src-1',
       wudSnapshotId: 'snap-1',
+      wudCapturedAt: NOW,
       wudSnapshot: snapshot,
       stacks,
       portainerStacks,
@@ -652,6 +709,7 @@ describe('Portainer workspace identity derivation', () => {
       connectionRevision: 'rev-1',
       wudSourceId: 'wud-src-1',
       wudSnapshotId: 'snap-1',
+      wudCapturedAt: NOW,
       wudSnapshot: snapshot,
       stacks,
       portainerStacks,
@@ -701,6 +759,7 @@ describe('Portainer workspace identity derivation', () => {
         connectionRevision: 'rev-1',
         wudSourceId: 'src-1',
         wudSnapshotId: 'snap-1',
+        wudCapturedAt: NOW,
         wudSnapshot: { rows: [] },
         stacks: [],
         portainerStacks: Array.from({ length: PORTAINER_MAX_STACKS + 1 }, () => ({})),
@@ -714,6 +773,7 @@ describe('Portainer workspace identity derivation', () => {
       connectionRevision: 'rev-1',
       wudSourceId: 'src-1',
       wudSnapshotId: 'snap-1',
+      wudCapturedAt: NOW,
       // Legacy snapshot without containerId
       wudSnapshot: normalizeWudSnapshot([
         wudRow({
@@ -750,6 +810,200 @@ describe('Portainer workspace identity derivation', () => {
     expect(derived.destinations).toEqual([]);
     expect(derived.diagnostics.readCounts.runtimeReadLimitOrMissingIds).toBe(1);
     expect(noopDocker.readDockerContainers).not.toHaveBeenCalled();
+
+    const manyEndpoints = await derivePortainerWorkspaceIdentity({
+      connectionRevision: 'rev-1',
+      wudSourceId: 'src-1',
+      wudSnapshotId: 'snap-1',
+      wudCapturedAt: NOW,
+      wudSnapshot: normalizeWudSnapshot([
+        wudRow({
+          id: CID_1,
+          watcher: 'host-a',
+          labels: {
+            'com.docker.compose.project': 'alpha',
+            'com.docker.compose.service': 'web',
+            'com.docker.compose.project.config_files': '/data/compose/1/apps/alpha/compose.yaml',
+          },
+        }),
+      ]),
+      stacks,
+      portainerStacks: Array.from({ length: PORTAINER_MAX_ENDPOINTS + 1 }, (_, i) => ({
+        Id: i + 1,
+        Name: 'alpha',
+        Type: 2,
+        EndpointId: i + 1,
+        Status: 1,
+        EntryPoint: 'apps/alpha/compose.yaml',
+        ProjectPath: `/data/compose/${i + 1}`,
+        GitConfig: {
+          URL: REPO_URL,
+          ReferenceName: 'refs/heads/main',
+          ConfigFilePath: 'apps/alpha/compose.yaml',
+        },
+      })),
+      dockerReader: noopDocker,
+      now: NOW,
+    });
+    expect(manyEndpoints.diagnostics.readCounts.runtimeReadLimitOrMissingIds).toBe(1);
+    expect(manyEndpoints.destinations).toEqual([]);
+
+    const tooManyIds = await derivePortainerWorkspaceIdentity({
+      connectionRevision: 'rev-1',
+      wudSourceId: 'src-1',
+      wudSnapshotId: 'snap-1',
+      wudCapturedAt: NOW,
+      wudSnapshot: normalizeWudSnapshot(
+        Array.from({ length: PORTAINER_MAX_CONTAINER_IDS + 1 }, (_, i) =>
+          wudRow({
+            id: i.toString(16).padStart(64, '0'),
+            watcher: 'host-a',
+            labels: {
+              'com.docker.compose.project': 'alpha',
+              'com.docker.compose.service': `svc-${i}`,
+              'com.docker.compose.project.config_files': '/data/compose/101/apps/alpha/compose.yaml',
+            },
+          }),
+        ),
+      ),
+      stacks,
+      portainerStacks: [
+        {
+          Id: 101,
+          Name: 'alpha',
+          Type: 2,
+          EndpointId: 1,
+          Status: 1,
+          EntryPoint: 'apps/alpha/compose.yaml',
+          ProjectPath: '/data/compose/101',
+          GitConfig: {
+            URL: REPO_URL,
+            ReferenceName: 'refs/heads/main',
+            ConfigFilePath: 'apps/alpha/compose.yaml',
+          },
+        },
+      ],
+      dockerReader: noopDocker,
+      now: NOW,
+    });
+    expect(tooManyIds.diagnostics.readCounts.runtimeReadLimitOrMissingIds).toBe(1);
+    expect(tooManyIds.destinations).toEqual([]);
+  });
+
+  it('rejects stacks changed after WUD capture and does not poison a watcher over an unrelated multi-file Compose container', async () => {
+    const stacks = [
+      makeStack('s-alpha', 'apps/alpha/compose.yaml'),
+      makeStack('s-changed', 'apps/changed/compose.yaml'),
+    ];
+    const capturedAt = new Date('2026-12-26T11:50:00.000Z');
+    const capturedEpoch = Math.floor(capturedAt.getTime() / 1000);
+    const snapshot = normalizeWudSnapshot([
+      wudRow({
+        id: CID_1,
+        watcher: 'host-a',
+        labels: {
+          'com.docker.compose.project': 'alpha',
+          'com.docker.compose.service': 'web',
+          'com.docker.compose.project.config_files': '/data/compose/101/apps/alpha/compose.yaml',
+        },
+      }),
+      wudRow({
+        id: CID_2,
+        watcher: 'host-a',
+        labels: {
+          'com.docker.compose.project': 'override-app',
+          'com.docker.compose.service': 'api',
+          'com.docker.compose.project.config_files': '/opt/app/compose.yaml,/opt/app/compose.override.yaml',
+        },
+      }),
+    ]);
+
+    const dockerReader: PortainerDockerReader = {
+      readDockerContainers: vi.fn<PortainerDockerReader['readDockerContainers']>(async () => ({
+        ok: true as const,
+        data: [
+          {
+            Id: CID_1,
+            Labels: {
+              'com.docker.compose.project': 'alpha',
+              'com.docker.compose.service': 'web',
+              'com.docker.compose.project.config_files': '/data/compose/101/apps/alpha/compose.yaml',
+            },
+          },
+          {
+            Id: CID_2,
+            Labels: {
+              'com.docker.compose.project': 'override-app',
+              'com.docker.compose.service': 'api',
+              'com.docker.compose.project.config_files':
+                '/opt/app/compose.yaml,/opt/app/compose.override.yaml',
+            },
+          },
+        ],
+      })),
+      readDockerInfo: vi.fn<PortainerDockerReader['readDockerInfo']>(async () => ({
+        ok: true as const,
+        data: {},
+      })),
+      readDockerNodes: vi.fn<PortainerDockerReader['readDockerNodes']>(async () => ({
+        ok: true as const,
+        data: [],
+      })),
+    };
+
+    const derived = await derivePortainerWorkspaceIdentity({
+      connectionRevision: 'rev-1',
+      wudSourceId: 'src-1',
+      wudSnapshotId: 'snap-1',
+      wudCapturedAt: capturedAt,
+      wudSnapshot: snapshot,
+      stacks,
+      portainerStacks: [
+        {
+          Id: 101,
+          Name: 'alpha',
+          Type: 2,
+          EndpointId: 1,
+          Status: 1,
+          UpdateDate: capturedEpoch - 60,
+          EntryPoint: 'apps/alpha/compose.yaml',
+          ProjectPath: '/data/compose/101',
+          GitConfig: {
+            URL: REPO_URL,
+            ReferenceName: 'refs/heads/main',
+            ConfigFilePath: 'apps/alpha/compose.yaml',
+          },
+        },
+        {
+          Id: 102,
+          Name: 'changed',
+          Type: 2,
+          EndpointId: 1,
+          Status: 1,
+          UpdateDate: capturedEpoch + 600,
+          EntryPoint: 'apps/changed/compose.yaml',
+          ProjectPath: '/data/compose/102',
+          GitConfig: {
+            URL: REPO_URL,
+            ReferenceName: 'refs/heads/main',
+            ConfigFilePath: 'apps/changed/compose.yaml',
+          },
+        },
+      ],
+      dockerReader,
+      now: NOW,
+    });
+
+    expect(derived.diagnostics.rejectedCounts.changed_after_capture).toBe(1);
+    expect(derived.diagnostics.watcherStates).toEqual([
+      { watcher: 'host-a', state: 'full_container_id', endpointId: 1 },
+    ]);
+    expect(derived.destinations).toHaveLength(1);
+    expect(derived.destinations[0]).toMatchObject({
+      composePath: 'apps/alpha/compose.yaml',
+      watcher: 'host-a',
+      project: 'alpha',
+    });
   });
 
   it('invalidates derived authority when connection, WUD source/snapshot, Git scope, TTL or errors change', () => {

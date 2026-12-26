@@ -113,8 +113,9 @@ Portainer API tokens inherit the permissions of the generating Portainer user ac
 read-only token scope:
 
 - **Portainer Business Edition:** use a dedicated **Read-only user** or **Helpdesk** account.
-- **Portainer Community Edition:** no granular read-only RBAC role exists; scope a **Standard User** to the
-  relevant environments or treat an **Administrator** token as privileged.
+- **Portainer Community Edition:** no granular read-only RBAC role exists, and a **Standard User** token can
+  still modify resources in environments that account can access; scope its environments narrowly or treat an
+  **Administrator** token as privileged.
 
 Derived claims are stored separately from manual reconciliation rules, carry explicit provenance and freshness
 metadata, invalidate fail-closed when the connection, WUD snapshot, Git scope or TTL expires, and participate

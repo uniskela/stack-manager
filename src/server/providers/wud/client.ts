@@ -101,6 +101,21 @@ function swarmLabels(labels?: z.infer<typeof labelFields>): WudIdentityLabels {
   return { swarmIncomplete: true as const, ...(namespace ? { swarmNamespace: namespace } : {}) };
 }
 
+function buildIdentityLabels(fields: {
+  containerId?: string;
+  composePath?: string;
+  composePathInvalid: boolean;
+  swarm: WudIdentityLabels;
+  swarmNodeId?: string;
+}): WudIdentityLabels | undefined {
+  const identity: WudIdentityLabels = { ...fields.swarm };
+  if (fields.containerId) identity.containerId = fields.containerId;
+  if (fields.composePath) identity.composePath = fields.composePath;
+  if (fields.swarmNodeId) identity.swarmNodeId = fields.swarmNodeId;
+  if (fields.composePathInvalid) identity.composePathInvalid = true;
+  return Object.keys(identity).length > 0 ? identity : undefined;
+}
+
 function observationLabels(raw: unknown, rawId: unknown) {
   const labels = labelFields.safeParse(raw).data;
   const containerId = typeof rawId === 'string' && isDockerContainerId(rawId) ? rawId : undefined;
@@ -117,16 +132,7 @@ function observationLabels(raw: unknown, rawId: unknown) {
   return {
     compose: project && service ? { project, service } : undefined,
     swarm: swarm.swarm,
-    identity:
-      containerId || composePath || swarm.swarm || swarm.swarmIncomplete || composePathInvalid || swarmNodeId
-        ? {
-            ...(containerId ? { containerId } : {}),
-            ...(composePath ? { composePath } : {}),
-            ...swarm,
-            ...(swarmNodeId ? { swarmNodeId } : {}),
-            ...(composePathInvalid ? { composePathInvalid: true as const } : {}),
-          }
-        : undefined,
+    identity: buildIdentityLabels({ containerId, composePath, composePathInvalid, swarm, swarmNodeId }),
     composeIssue: missingCompose
       ? ('missing_compose_identity' as const)
       : ('invalid_compose_identity' as const),

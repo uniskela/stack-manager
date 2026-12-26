@@ -57,6 +57,36 @@ function isValidEndpointId(endpointId: number): boolean {
   return Number.isInteger(endpointId) && endpointId > 0 && endpointId <= MAX_ENDPOINT_ID;
 }
 
+function buildDockerResourcePath(
+  endpointId: number,
+  resource: 'containers/json' | 'info' | 'nodes',
+  containerIds: readonly string[],
+): string | null {
+  if (!isValidEndpointId(endpointId)) return null;
+  if (resource === 'containers/json') {
+    if (
+      containerIds.length === 0 ||
+      containerIds.length > PORTAINER_CONTAINER_BATCH ||
+      !containerIds.every((id) => isDockerContainerId(id))
+    )
+      return null;
+    const params = new URLSearchParams({ all: '1', filters: JSON.stringify({ id: containerIds }) });
+    return `/api/endpoints/${endpointId}/docker/${resource}?${params.toString()}`;
+  }
+  return containerIds.length === 0 ? `/api/endpoints/${endpointId}/docker/${resource}` : null;
+}
+
+function classifyDockerStatus(
+  status: number,
+  resource: 'containers/json' | 'info' | 'nodes',
+): PortainerDockerReadResult<unknown> | null {
+  if (status === 401 || status === 403 || status === 404 || status === 405)
+    return { ok: false, error: 'access_unavailable' };
+  if (status === 204) return { ok: true, data: resource === 'info' ? {} : [] };
+  if (status === 200) return null;
+  return { ok: false, error: status >= 300 && status < 400 ? 'read_failed' : 'http_error' };
+}
+
 /**
  * Bounded, GET-only Portainer workspace identity reader.
  *
@@ -120,25 +150,8 @@ export class PortainerIdentityClient implements PortainerIdentityReader {
     containerIds: readonly string[],
     signal?: AbortSignal,
   ): Promise<PortainerDockerReadResult<unknown>> {
-    if (!isValidEndpointId(endpointId)) return { ok: false, error: 'read_failed' };
-    if (resource === 'containers/json') {
-      if (
-        containerIds.length === 0 ||
-        containerIds.length > PORTAINER_CONTAINER_BATCH ||
-        !containerIds.every((id) => isDockerContainerId(id))
-      )
-        return { ok: false, error: 'read_failed' };
-    } else if (containerIds.length > 0) {
-      return { ok: false, error: 'read_failed' };
-    }
-    let path = `/api/endpoints/${endpointId}/docker/${resource}`;
-    if (resource === 'containers/json') {
-      const params = new URLSearchParams({
-        all: '1',
-        filters: JSON.stringify({ id: containerIds }),
-      });
-      path += `?${params.toString()}`;
-    }
+    const path = buildDockerResourcePath(endpointId, resource, containerIds);
+    if (!path) return { ok: false, error: 'read_failed' };
     const url = new URL(normalizedBaseUrl + path);
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
@@ -148,11 +161,8 @@ export class PortainerIdentityClient implements PortainerIdentityReader {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         maxBytes: MAX_RESPONSE_BYTES,
       });
-      if (status === 401 || status === 403 || status === 404 || status === 405)
-        return { ok: false, error: 'access_unavailable' };
-      if (status === 204) return { ok: true, data: resource === 'info' ? {} : [] };
-      if (status !== 200)
-        return { ok: false, error: status >= 300 && status < 400 ? 'read_failed' : 'http_error' };
+      const nonOkOrEmpty = classifyDockerStatus(status, resource);
+      if (nonOkOrEmpty) return nonOkOrEmpty;
       return { ok: true, data: JSON.parse(body.toString('utf8')) as unknown };
     } catch {
       if (signal?.aborted) throw signal.reason;

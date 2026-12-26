@@ -55,6 +55,7 @@ const rejectionLabel: Record<PortainerRejectionReason, string> = {
   configured_deployed_scope_conflict: 'Configured and deployed Git scopes conflict',
   unresolved_scope_difference: 'Unresolved difference between configured and deployed scopes',
   missing_or_unsupported_target: 'Missing or unsupported Portainer stack target',
+  changed_after_capture: 'Portainer stack changed after the current WUD snapshot was captured',
   inactive_or_overrides: 'Inactive stack or additional Compose override files present',
   captured_path_conflict: 'Observed Compose path disagreed with Portainer project path',
   watcher_uncorroborated: 'Stack environment has no single corroborated WUD watcher',
@@ -118,8 +119,9 @@ export function PortainerIdentityForm({
       <Alert tone="info">
         Portainer API tokens inherit the full permissions of the account that created them — they are not
         independently read-only scoped. On Portainer Business Edition, create a dedicated Read-only user or
-        Helpdesk account for this token. Portainer Community Edition has no read-only role; scope a Standard
-        User to the relevant environments or treat an Administrator token as privileged.
+        Helpdesk account for this token. Portainer Community Edition has no read-only role; a Standard User
+        can still modify resources in environments that account can access, so scope its environments narrowly
+        or treat an Administrator token as privileged.
       </Alert>
       <form
         className="form"
@@ -150,7 +152,7 @@ export function PortainerIdentityForm({
         />
         <div className="actions">
           <Button type="submit" variant="primary" loading={busy}>
-            Test and save
+            Test and save Portainer
           </Button>
           {initial.connection && wudConnected ? (
             <Button
@@ -207,7 +209,7 @@ export function PortainerIdentityPanel({
   const [error, setError] = useState<string | null>(null);
   const refreshEndpoint = `/api/workspaces/${workspaceId}/image-updates/reconciliation/portainer/refresh`;
 
-  if (!initial || !initial.connected) {
+  if (!initial?.connected) {
     return (
       <p className="muted">
         Portainer workspace identity is not configured.{' '}
@@ -216,6 +218,27 @@ export function PortainerIdentityPanel({
         </Link>{' '}
         to derive report-only Compose and Swarm stack provenance automatically.
       </p>
+    );
+  }
+
+  const lastError = initial.connection?.lastError ?? null;
+  let errorAlert = null;
+  if (lastError === 'auth') {
+    errorAlert = (
+      <Alert tone="warn">
+        Portainer refused the API token.{' '}
+        <Link href={`/w/${workspaceId}/settings/wud#portainer-identity`}>
+          Replace the token in WUD settings
+        </Link>
+        .
+      </Alert>
+    );
+  } else if (lastError === 'unavailable') {
+    errorAlert = (
+      <Alert tone="warn">
+        The last Portainer read could not reach the server. Derived claims are withheld until Portainer can be
+        read again; saved stack mappings and manual rules remain intact.
+      </Alert>
     );
   }
 
@@ -249,20 +272,7 @@ export function PortainerIdentityPanel({
           ) : null}
         </output>
       </div>
-      {initial.connection?.lastError === 'auth' ? (
-        <Alert tone="warn">
-          Portainer refused the API token.{' '}
-          <Link href={`/w/${workspaceId}/settings/wud#portainer-identity`}>
-            Replace the token in WUD settings
-          </Link>
-          .
-        </Alert>
-      ) : initial.connection?.lastError === 'unavailable' ? (
-        <Alert tone="warn">
-          The last Portainer read could not reach the server. Derived claims are withheld until Portainer can
-          be read again; saved stack mappings and manual rules remain intact.
-        </Alert>
-      ) : null}
+      {errorAlert}
       {initial.authorityStatus === 'stale' && initial.invalidationReasons.length > 0 ? (
         <p className="muted">
           {initial.invalidationReasons.map((reason) => invalidationText[reason]).join(' ')}
