@@ -132,16 +132,40 @@ A clean stop checkpoints the WAL into `stack-manager.sqlite` and freezes `repos/
    - **Portainer:** Click **Start** on the container/stack.
    - **Docker Swarm:** `docker service scale <service>=1`
 
-### Online backup of a bind mount (routine scheduled backups)
+### Online backup (routine scheduled backups, no downtime)
 
-For routine backups between upgrades on a host bind mount where `sqlite3` is installed, SQLite's `.backup` command
-creates a consistent database snapshot without stopping the app:
+For routine backups between upgrades without stopping Stack Manager, SQLite's online `.backup` API creates a
+consistent database snapshot while the container continues running.
+
+Because the live database runs in `WAL` mode, the resulting backup copy can retain `WAL` journal mode in its header.
+Convert **the backup copy only** (never the live `/data/stack-manager.sqlite`) to `DELETE` journal mode before
+running `PRAGMA integrity_check;` and confirming no companion `-wal` or `-shm` files exist beside the backup:
+
+**Host bind mount** (where `sqlite3` is installed on the host):
 
 ```sh
-sqlite3 /srv/stack-manager/data/stack-manager.sqlite ".backup '/backups/stack-manager.sqlite'"
-sqlite3 /backups/stack-manager.sqlite "PRAGMA integrity_check;"   # expect: ok
+umask 077
+sqlite3 -cmd ".timeout 10000" /srv/stack-manager/data/stack-manager.sqlite ".backup '/backups/stack-manager.sqlite'"
+sqlite3 /backups/stack-manager.sqlite "PRAGMA journal_mode=DELETE;"          # expect: delete
+sqlite3 -readonly /backups/stack-manager.sqlite "PRAGMA integrity_check;"    # expect: ok
+test ! -e /backups/stack-manager.sqlite-wal && test ! -e /backups/stack-manager.sqlite-shm
 tar -C /srv/stack-manager/data -czf /backups/stack-manager-repos.tgz repos
 chmod 600 /backups/stack-manager.sqlite /backups/stack-manager-repos.tgz
+```
+
+**Named Docker volume (or host without `sqlite3`):** mount the exact volume name discovered above into a disposable
+container (`<volume-name>` at `/data` and a `0700` host backup directory at `/out`):
+
+```sh
+umask 077
+docker run --rm -v <volume-name>:/data -v /backups:/out alpine:3.21 sh -eu -c '
+  apk add --no-cache sqlite >/dev/null
+  sqlite3 -cmd ".timeout 10000" /data/stack-manager.sqlite ".backup /out/stack-manager.sqlite"
+  sqlite3 /out/stack-manager.sqlite "PRAGMA journal_mode=DELETE;"
+  sqlite3 -readonly /out/stack-manager.sqlite "PRAGMA integrity_check;"
+'
+chmod 600 /backups/stack-manager.sqlite
+test ! -e /backups/stack-manager.sqlite-wal && test ! -e /backups/stack-manager.sqlite-shm
 ```
 
 Because `repos/` is archived separately while the app runs, it may be slightly ahead of or behind the database.
@@ -166,7 +190,7 @@ chmod 700 "$TMP_VERIFY"
 tar -C "$TMP_VERIFY" -xzf "$BACKUP_FILE" ./stack-manager.sqlite
 
 # If sqlite3 is installed on the host:
-sqlite3 "$TMP_VERIFY/stack-manager.sqlite" "PRAGMA integrity_check;"   # expect: ok
+sqlite3 -readonly "$TMP_VERIFY/stack-manager.sqlite" "PRAGMA integrity_check;"   # expect: ok
 
 # Or using Node 24's built-in node:sqlite inside a disposable container (no host sqlite3 needed):
 # docker run --rm -v "$TMP_VERIFY":/check:ro node:24-bookworm-slim \
